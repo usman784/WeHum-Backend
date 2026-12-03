@@ -5,6 +5,7 @@ import { v7 as uuid } from 'uuid';
 import { z } from 'zod';
 import { Account, CurrentUser, RateLimit, type AppUser } from '../../common/auth';
 import { AppError } from '../../common/errors';
+import { timezoneSchema } from '../../common/timezone';
 import { Zod } from '../../common/zod';
 import { users } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
@@ -13,7 +14,6 @@ import { S3Service } from '../../infra/s3';
 import { AuthService } from '../auth/auth.service';
 import { UsernameService, validateUsername } from './username.service';
 
-const tz = z.string().max(64).refine((v) => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'Unknown time zone');
 const name = z.string().trim().min(1).max(30).regex(/^[\p{L}\p{M}' .-]+$/u, 'Letters and spaces only');
 const PatchMe = z.object({
   firstName: name.optional(),
@@ -21,7 +21,7 @@ const PatchMe = z.object({
   username: z.string().trim().min(3).max(20).optional(),
   /** Short bio, 200 characters at most; an empty text clears it. */
   bio: z.string().trim().max(200).nullable().optional(),
-  timezone: tz.optional(),
+  timezone: timezoneSchema.optional(),
   locale: z.string().max(10).optional(),
   country: z.string().regex(/^[A-Z]{2}$/).optional(),
   /** City for the CMS city map; `null` clears it. The position is rounded to ~10 km here, whatever the app sends. */

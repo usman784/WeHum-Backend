@@ -95,9 +95,9 @@ describe('P1 email accounts', () => {
     expect(Mailer.outbox[0]!.subject).toMatch(/Confirm your email/);
     expect((await http(app).post('/v1/auth/email/verify', { token: lastMailToken() })).status).toBe(200);
 
-    const login = await http(app).post('/v1/auth/email/login', { email: 'marcus@example.com', password: 'calm-river-77' }, { headers: { 'x-install-id': 'other-device-1', 'x-forwarded-for': '9.9.9.9' } });
+    const login = await http(app).post('/v1/auth/email/login', { email: 'marcus@example.com', password: 'calm-river-77' }, { headers: { 'x-install-id': 'other-device-1', 'x-forwarded-for': '9.9.9.9', 'x-timezone': 'Asia/Kolkata' } });
     expect(login.status).toBe(200);
-    expect(login.body.data.me.id).toBe(g.me.id);
+    expect(login.body.data.me).toMatchObject({ id: g.me.id, timezone: 'Asia/Kolkata' });
 
     for (let i = 0; i < 5; i++) {
       const w = await http(app).post('/v1/auth/email/login', { email: 'marcus@example.com', password: 'wrong-pass' }, { headers: { 'x-forwarded-for': '8.8.8.8' } });
@@ -143,9 +143,9 @@ describe('P1 email accounts', () => {
     const r = await http(app).post('/v1/auth/email/magic-link', { email: 'new@example.com' });
     expect(r.status).toBe(202);
     const t = lastMailToken();
-    const v = await http(app).post('/v1/auth/email/verify-link', { token: t });
+    const v = await http(app).post('/v1/auth/email/verify-link', { token: t }, { headers: { 'x-install-id': 'email-link-device', 'x-timezone': 'America/New_York' } });
     expect(v.status).toBe(200);
-    expect(v.body.data.me).toMatchObject({ isGuest: false, email: 'new@example.com' });
+    expect(v.body.data.me).toMatchObject({ isGuest: false, email: 'new@example.com', timezone: 'America/New_York' });
     expect((await http(app).post('/v1/auth/email/verify-link', { token: t })).body.error.code).toBe('TOKEN_INVALID');
     expect((await http(app).post('/v1/auth/password/forgot', { email: 'nobody@example.com' })).status).toBe(202);
   });
@@ -167,9 +167,9 @@ describe('P1 Apple / Google', () => {
   it('Apple: new account, nonce check, guest attach keeps the same user id', async () => {
     const raw = 'nonce-123';
     const tok = await keys.apple!.sign({ sub: 'apple-1', email: 'a@privaterelay.appleid.com', email_verified: 'true', nonce: sha256(raw) });
-    const r = await http(app).post('/v1/auth/apple', { idToken: tok, rawNonce: raw, firstName: 'Lena' });
+    const r = await http(app).post('/v1/auth/apple', { idToken: tok, rawNonce: raw, firstName: 'Lena' }, { headers: { 'x-install-id': 'apple-login-device', 'x-timezone': 'Europe/Berlin' } });
     expect(r.status).toBe(200);
-    expect(r.body.data.me).toMatchObject({ isGuest: false, providers: ['apple'], firstName: 'Lena' });
+    expect(r.body.data.me).toMatchObject({ isGuest: false, providers: ['apple'], firstName: 'Lena', timezone: 'Europe/Berlin' });
     expect((await http(app).post('/v1/auth/apple', { idToken: tok, rawNonce: 'wrong' })).body.error.code).toBe('TOKEN_INVALID');
 
     const g = await guest(app);

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RealtimeBus } from '../src/infra/realtime-bus';
 import { inQuietHours, localClock, PushService } from '../src/modules/push/push.service';
 import { PushTransport, type PushMessage } from '../src/modules/push/push.transport';
-import { adminToken, bootApp, guest, http, makeAdmin, resetTestDb } from './helpers';
+import { account, adminToken, bootApp, guest, http, makeAdmin, resetTestDb } from './helpers';
 
 let app: NestFastifyApplication;
 let db: Client;
@@ -131,6 +131,25 @@ describe('P8 daily nudge', () => {
     expect(to(p)).toHaveLength(1);
     await push().minute(Date.parse('2026-10-26T01:30:00Z')); // next day: again
     expect(to(p)).toHaveLength(2);
+  });
+
+  it('registering an existing account’s phone corrects its UTC zone and keeps the chosen local time', async () => {
+    const a = await account(app);
+    const h = http(app);
+    const auth = { token: a.accessToken };
+    await h.patch('/v1/me', { timezone: 'UTC', reminderTime: '07:00' }, auth);
+    const phone = { installId: a.installId, platform: 'ios', pushToken: `tok-${uuid()}`, appVersion: '1.0.0' };
+    for (const timezone of ['Asia/Kolkata', 'Mars/Olympus']) {
+      const r = await h.post('/v1/me/devices', phone, { ...auth, headers: { 'x-timezone': timezone } });
+      expect(r.status).toBe(201);
+    }
+    expect((await h.get('/v1/me', auth)).body.data).toMatchObject({ timezone: 'Asia/Kolkata', reminder: { time: '07:00' } });
+    await push().minute(Date.parse('2025-06-03T01:29:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(0);
+    await push().minute(Date.parse('2025-06-03T01:30:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(1);
+    await push().minute(Date.parse('2025-06-03T07:00:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(1);
   });
 
   it('nobody without a token, with reminders off, or with the nudge switched off gets it; bad tokens are removed', async () => {

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
@@ -7,8 +7,9 @@ import { z } from 'zod';
 import { CurrentUser, type AppUser } from '../../common/auth';
 import { AppError } from '../../common/errors';
 import { clampLimit, decodeCursor, encodeCursor } from '../../common/pagination';
+import { timezoneFromHeader } from '../../common/timezone';
 import { Zod } from '../../common/zod';
-import { devices, inboxItems } from '../../db/schema';
+import { devices, inboxItems, users } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
 import { GroupService } from '../today/group.service';
@@ -30,16 +31,21 @@ export class PushController {
 
   /** Register or update this phone and its push token. A token belongs to one device: an older owner loses it. */
   @Post('me/devices')
-  async register(@CurrentUser() u: AppUser, @Body(new Zod(DeviceDto)) b: z.infer<typeof DeviceDto>) {
-    const [prev] = await this.db.select({ userId: devices.userId, token: devices.pushToken }).from(devices).where(eq(devices.installId, b.installId));
-    if (b.pushToken) await this.db.update(devices).set({ pushToken: null }).where(and(eq(devices.pushToken, b.pushToken), sql`${devices.installId} <> ${b.installId}`));
-    const [row] = await this.db.insert(devices).values({ id: uuidv7(), userId: u.id, installId: b.installId, platform: b.platform, pushToken: b.pushToken ?? null, appVersion: b.appVersion, osVersion: b.osVersion, model: b.model })
-      .onConflictDoUpdate({ target: devices.installId, set: { userId: u.id, platform: b.platform, appVersion: b.appVersion, osVersion: b.osVersion, model: b.model, lastSeenAt: new Date(), ...(b.pushToken !== undefined && { pushToken: b.pushToken }) } })
-      .returning({ id: devices.id });
+  async register(@CurrentUser() u: AppUser, @Body(new Zod(DeviceDto)) b: z.infer<typeof DeviceDto>, @Headers('x-timezone') timezoneHeader: unknown) {
+    const timezone = timezoneFromHeader(timezoneHeader);
+    const { prev, id } = await this.db.transaction(async (tx) => {
+      if (timezone) await tx.update(users).set({ timezone }).where(and(eq(users.id, u.id), sql`${users.timezone} <> ${timezone}`));
+      const [prev] = await tx.select({ userId: devices.userId, token: devices.pushToken }).from(devices).where(eq(devices.installId, b.installId));
+      if (b.pushToken) await tx.update(devices).set({ pushToken: null }).where(and(eq(devices.pushToken, b.pushToken), sql`${devices.installId} <> ${b.installId}`));
+      const [row] = await tx.insert(devices).values({ id: uuidv7(), userId: u.id, installId: b.installId, platform: b.platform, pushToken: b.pushToken ?? null, appVersion: b.appVersion, osVersion: b.osVersion, model: b.model })
+        .onConflictDoUpdate({ target: devices.installId, set: { userId: u.id, platform: b.platform, appVersion: b.appVersion, osVersion: b.osVersion, model: b.model, lastSeenAt: new Date(), ...(b.pushToken !== undefined && { pushToken: b.pushToken }) } })
+        .returning({ id: devices.id });
+      return { prev, id: row!.id };
+    });
     // topic user_<id>: leave the old owner's / old token's topic, join this user's
     if (prev?.token && (prev.userId !== u.id || prev.token !== b.pushToken) && b.pushToken !== undefined) await this.transport.unsubscribe(prev.userId, [prev.token]);
     if (b.pushToken) await this.transport.subscribe(u.id, [b.pushToken]);
-    return { id: row!.id, pushEnabled: !!b.pushToken };
+    return { id, pushEnabled: !!b.pushToken };
   }
 
   @HttpCode(204) @Delete('me/devices/:id')
