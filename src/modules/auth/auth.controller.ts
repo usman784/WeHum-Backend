@@ -4,16 +4,16 @@ import { z } from 'zod';
 import { CurrentUser, OptionalAuth, Public, RateLimit, SkipVersionGate, type AppUser, type AuthedRequest } from '../../common/auth';
 import { AppError } from '../../common/errors';
 import { passwordPolicy } from '../../common/password-policy';
+import { timezoneFromHeader, timezoneSchema } from '../../common/timezone';
 import { Zod } from '../../common/zod';
 import { AttestationDto, AttestationService } from './attestation';
 import { AuthService, type DeviceInfo } from './auth.service';
 
-const tz = z.string().min(1).max(64).refine((v) => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'Unknown time zone');
 const GuestDto = z.object({
   installId: z.string().min(8).max(64),
   platform: z.enum(['ios', 'android']),
   appVersion: z.string().regex(/^\d+\.\d+\.\d+/).max(20),
-  timezone: tz.default('UTC'),
+  timezone: timezoneSchema.default('UTC'),
   locale: z.string().max(10).default('en'),
   osVersion: z.string().max(40).optional(),
   model: z.string().max(80).optional(),
@@ -40,7 +40,10 @@ const deviceFrom = (req: AuthedRequest): DeviceInfo | null => {
   const installId = req.headers['x-install-id'] as string | undefined;
   const platform = req.headers['x-platform'] as 'ios' | 'android' | undefined;
   if (!installId || (platform !== 'ios' && platform !== 'android')) return null;
-  return { installId: installId.slice(0, 64), platform, appVersion: String(req.headers['x-app-version'] ?? '0.0.0').slice(0, 20) };
+  return {
+    installId: installId.slice(0, 64), platform, appVersion: String(req.headers['x-app-version'] ?? '0.0.0').slice(0, 20),
+    timezone: timezoneFromHeader(req.headers['x-timezone']),
+  };
 };
 
 @ApiTags('Auth')

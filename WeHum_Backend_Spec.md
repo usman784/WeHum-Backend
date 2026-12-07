@@ -901,6 +901,7 @@ motd:{date}:users    SET userIds who practiced (counted meditation) — exact co
 
 ### 8.3 Push notifications
 - **Tokens:** `devices.push_token` (FCM token on both platforms; iOS via APNs key uploaded to FCM).
+- **Personal reminder times:** Account sign-in and device registration save a valid `X-Timezone` from the phone. Existing accounts pick up the zone when they next register or sign in. The saved reminder hour and minute carry over.
 - **Scheduler, every minute (`push.minute`).** For each distinct `users.timezone` (about 400), compute the local `HH:mm`. Then:
   - **Daily nudge:**
     - Select users with `reminder_enabled AND reminder_time = local HH:mm` (index `users_reminder_idx`).

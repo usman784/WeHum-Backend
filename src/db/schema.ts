@@ -120,6 +120,8 @@ export const devices = pgTable('devices', {
   appVersion: varchar('app_version', { length: 20 }).notNull(),
   osVersion: varchar('os_version', { length: 40 }),
   model: varchar('model', { length: 80 }),
+  /** The phone shows the daily reminder itself at the local wall-clock time (iOS), so the server does not push the nudge to it. */
+  localReminder: boolean('local_reminder').notNull().default(false),
   lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
   createdAt: createdAt(),
 }, (t) => [index('devices_user_idx').on(t.userId)]);
@@ -162,6 +164,21 @@ export const entitlements = pgTable('entitlements', {
   lastEventAt: ts('last_event_at'),
   updatedAt: updatedAt(),
 }, (t) => [index('entitlements_active_period_idx').on(t.active, t.periodType), index('entitlements_product_idx').on(t.productId)]);
+
+/**
+ * A membership bought on Raphael's website and added in the CMS. Premium itself is a RevenueCat promotional grant until
+ * `endsAt`; this row keeps what RevenueCat cannot: the real start date and whether it renews. While `renewing`, the
+ * server extends it by one more term before `endsAt`; unticked, access simply ends at `endsAt`.
+ */
+export const websiteMemberships = pgTable('website_memberships', {
+  userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
+  plan: varchar('plan', { length: 10 }).notNull(), // monthly | yearly
+  startedAt: ts('started_at').notNull(),
+  endsAt: ts('ends_at').notNull(),
+  renewing: boolean('renewing').notNull().default(true),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index('website_memberships_renew_idx').on(t.renewing, t.endsAt)]);
 
 export const userStats = pgTable('user_stats', {
   userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),

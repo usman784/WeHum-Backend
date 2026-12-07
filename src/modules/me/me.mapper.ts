@@ -1,5 +1,5 @@
 import { authIdentities, entitlements, users } from '../../db/schema';
-import type { Access } from '../entitlements/access';
+import { paidLive, type Access } from '../entitlements/access';
 
 type U = typeof users.$inferSelect;
 type I = Pick<typeof authIdentities.$inferSelect, 'provider'>;
@@ -10,7 +10,7 @@ type E = typeof entitlements.$inferSelect | undefined | null;
  * folded in (`source`, `betaExpiresAt`) and `rev` lets a client drop an older event that arrives late.
  */
 export function toEntitlement(e: E, access?: Access, rev = 0) {
-  const paidActive = !!e?.active && (!e.expiresAt || e.expiresAt > new Date());
+  const paidActive = paidLive(e);
   const betaOnly = !!access && access.betaActive && !access.paidActive && !access.blocked;
   return {
     active: access ? access.active : paidActive,
@@ -20,6 +20,7 @@ export function toEntitlement(e: E, access?: Access, rev = 0) {
     willRenew: betaOnly ? false : (e?.willRenew ?? false),
     billingIssue: e?.billingIssue ?? false,
     isFounding: e?.isFounding ?? false,
+    store: betaOnly ? null : (e?.store ?? null),
     source: access?.source ?? (paidActive ? 'paid' : 'none'),
     betaExpiresAt: access?.betaExpiresAt?.toISOString() ?? null,
     rev,

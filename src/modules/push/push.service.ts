@@ -10,6 +10,7 @@ import { ConfigService } from '../config/config.service';
 import { GroupService } from '../today/group.service';
 import { metrics } from '../../infra/metrics';
 import { PushTransport } from './push.transport';
+import { PAID_LIVE_SQL } from '../entitlements/access';
 import { Mailer } from '../../infra/mailer';
 
 export type Audience = 'all' | 'members' | 'free' | 'trial' | 'guests' | 'country' | 'founding';
@@ -26,7 +27,7 @@ const fill = (t: string, v: Record<string, string | number>) => t.replace(/\{(\w
 
 /** Who an announcement goes to, as SQL over `users u` + `entitlements e` (left join). Only people with a push token can be reached. */
 export function audienceWhere(a: Audience, countries: string[] = []): SQL {
-  const member = sql`(e.active and (e.expires_at is null or e.expires_at > now()))`;
+  const member = PAID_LIVE_SQL;
   const base = sql`u.deleted_at is null and exists (select 1 from devices d where d.user_id = u.id and d.push_token is not null)`;
   const by: Record<Audience, SQL> = {
     all: sql`true`, members: sql`${member}`, free: sql`not coalesce(${member}, false)`, trial: sql`(${member} and e.period_type = 'trial')`,
@@ -45,9 +46,10 @@ export class PushService {
 
   // ───────────── delivery
   /** Push to all devices of these users; invalid tokens are removed. Returns how many users got it and how many sends failed. */
-  async deliver(userIds: string[], msg: { title: string; body: string; type: string; deepLink?: string | null; notificationId?: string; inbox?: boolean }) {
+  async deliver(userIds: string[], msg: { title: string; body: string; type: string; deepLink?: string | null; notificationId?: string; inbox?: boolean; skipLocalReminder?: boolean }) {
     if (!userIds.length) return { delivered: [] as string[], failed: 0 };
-    const devs = await this.db.select({ userId: devices.userId, token: devices.pushToken }).from(devices).where(and(inArray(devices.userId, userIds), sql`${devices.pushToken} is not null`));
+    const devs = await this.db.select({ userId: devices.userId, token: devices.pushToken }).from(devices)
+      .where(and(inArray(devices.userId, userIds), sql`${devices.pushToken} is not null`, msg.skipLocalReminder ? eq(devices.localReminder, false) : undefined));
     const data: Record<string, string> = { type: msg.type, deepLink: msg.deepLink ?? '', ...(msg.notificationId && { notificationId: msg.notificationId }) };
     const results = await this.transport.send(devs.map((d) => ({ token: d.token!, title: msg.title, body: msg.body, data })));
     const status = new Map(results.map((r) => [r.token, r.status]));
@@ -107,16 +109,18 @@ export class PushService {
       const zones = await this.db.selectDistinct({ tz: users.timezone }).from(users).where(and(eq(users.reminderEnabled, true), sql`${users.deletedAt} is null`));
       for (const { tz } of zones) {
         const { date, hhmm } = localClock(now, tz);
+        // A phone that shows the reminder itself (iOS local reminder) is not pushed: people with only such phones are not due,
+        // so no claim uses up their daily push budget.
         const due = await this.db.select({ id: users.id, firstName: users.firstName, messagePush: users.dailyMessagePush }).from(users)
           .where(and(eq(users.timezone, tz), eq(users.reminderEnabled, true), eq(users.reminderTime, hhmm), sql`${users.deletedAt} is null`,
-            sql`exists (select 1 from devices d where d.user_id = users.id and d.push_token is not null)`));
+            sql`exists (select 1 from devices d where d.user_id = users.id and d.push_token is not null and not d.local_reminder)`));
         if (!due.length) continue;
         const [todays] = await this.db.select({ title: dailyMessages.title, pushTime: dailyMessages.pushTime }).from(dailyMessages).where(and(eq(dailyMessages.date, date), eq(dailyMessages.status, 'live')));
         // "One push per day": a due message and the nudge are one push, with the message's copy.
         const withMessage = todays && !todays.pushTime && message?.enabled ? due.filter((u) => u.messagePush) : [];
         const mset = await this.claim(withMessage.map((u) => ({ userId: u.id, date })), 'daily_message');
         if (mset.size) {
-          const r = await this.deliver([...mset], { title: message!.title, body: fill(message!.body, { title: todays!.title }), type: 'daily_message', deepLink: 'wehum://motd', inbox: true });
+          const r = await this.deliver([...mset], { title: message!.title, body: fill(message!.body, { title: todays!.title }), type: 'daily_message', deepLink: 'wehum://motd', inbox: true, skipLocalReminder: true });
           await this.count('daily_message', r.delivered.length);
           out.nudges += r.delivered.length;
         }
@@ -130,7 +134,7 @@ export class PushService {
           const byCopy = new Map<string, string[]>();
           for (const u of named) { const body = fill(nudge.body, { firstName: u.firstName?.trim() || 'friend' }); byCopy.set(body, [...(byCopy.get(body) ?? []), u.id]); }
           for (const [body, ids] of byCopy) {
-            const r = await this.deliver(ids, { title: nudge.title, body, type: 'daily_nudge', deepLink: 'wehum://motd', inbox: true });
+            const r = await this.deliver(ids, { title: nudge.title, body, type: 'daily_nudge', deepLink: 'wehum://motd', inbox: true, skipLocalReminder: true });
             await this.count('daily_nudge', r.delivered.length);
             out.nudges += r.delivered.length;
           }

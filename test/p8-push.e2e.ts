@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RealtimeBus } from '../src/infra/realtime-bus';
 import { inQuietHours, localClock, PushService } from '../src/modules/push/push.service';
 import { PushTransport, type PushMessage } from '../src/modules/push/push.transport';
-import { adminToken, bootApp, guest, http, makeAdmin, resetTestDb } from './helpers';
+import { account, adminToken, bootApp, guest, http, makeAdmin, resetTestDb } from './helpers';
 
 let app: NestFastifyApplication;
 let db: Client;
@@ -131,6 +131,53 @@ describe('P8 daily nudge', () => {
     expect(to(p)).toHaveLength(1);
     await push().minute(Date.parse('2026-10-26T01:30:00Z')); // next day: again
     expect(to(p)).toHaveLength(2);
+  });
+
+  it('registering an existing account’s phone corrects its UTC zone and keeps the chosen local time', async () => {
+    const a = await account(app);
+    const h = http(app);
+    const auth = { token: a.accessToken };
+    await h.patch('/v1/me', { timezone: 'UTC', reminderTime: '07:00' }, auth);
+    const phone = { installId: a.installId, platform: 'ios', pushToken: `tok-${uuid()}`, appVersion: '1.0.0' };
+    for (const timezone of ['Asia/Kolkata', 'Mars/Olympus']) {
+      const r = await h.post('/v1/me/devices', phone, { ...auth, headers: { 'x-timezone': timezone } });
+      expect(r.status).toBe(201);
+    }
+    expect((await h.get('/v1/me', auth)).body.data).toMatchObject({ timezone: 'Asia/Kolkata', reminder: { time: '07:00' } });
+    await push().minute(Date.parse('2025-06-03T01:29:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(0);
+    await push().minute(Date.parse('2025-06-03T01:30:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(1);
+    await push().minute(Date.parse('2025-06-03T07:00:00Z'));
+    expect(to({ token: phone.pushToken })).toHaveLength(1);
+  });
+
+  it('a phone whose zone changed while the app was closed moves its owner\'s reminder clock with its push token alone', async () => {
+    const p = await phone({ tz: 'Europe/Berlin', reminder: '07:00' });
+    const h = http(app);
+    expect((await h.post('/v1/devices/timezone', { pushToken: p.token, timezone: 'Asia/Tokyo' })).status).toBe(204);
+    expect((await q(`SELECT timezone FROM users WHERE id=$1`, [p.id]))[0]!.timezone).toBe('Asia/Tokyo');
+    // an unknown token changes nothing and says nothing; a bad zone is refused
+    expect((await h.post('/v1/devices/timezone', { pushToken: 'tok-nobody-has-this', timezone: 'UTC' })).status).toBe(204);
+    expect((await h.post('/v1/devices/timezone', { pushToken: p.token, timezone: 'Mars/Olympus' })).status).toBe(400);
+    await push().minute(Date.parse('2026-06-02T22:00:00Z')); // 07:00 in Tokyo
+    expect(to(p)).toHaveLength(1);
+  });
+
+  it('a phone that shows the reminder itself (iOS, local reminder) gets no nudge push; the person\'s other phone still does', async () => {
+    const p = await phone({ tz: 'UTC', reminder: '09:15' });
+    await http(app).post('/v1/me/devices', { installId: p.installId, platform: 'ios', pushToken: p.token, appVersion: '1.0.3', localReminder: true }, { token: p.access });
+    const android = `tok-${uuid()}`;
+    await q(`INSERT INTO devices (id, user_id, install_id, platform, push_token, app_version) VALUES ($1, $2, $3, 'android', $4, '1.0.3')`, [uuid(), p.id, `inst-${uuid()}`, android]);
+    await push().minute(Date.parse('2026-06-04T09:15:00Z'));
+    expect(to(p)).toHaveLength(0);
+    expect(to({ token: android })).toHaveLength(1);
+    // someone with only such a phone is not due at all: nothing sent, no daily push budget used
+    const ios = await phone({ tz: 'UTC', reminder: '09:20' });
+    await http(app).post('/v1/me/devices', { installId: ios.installId, platform: 'ios', pushToken: ios.token, appVersion: '1.0.3', localReminder: true }, { token: ios.access });
+    await push().minute(Date.parse('2026-06-04T09:20:00Z'));
+    expect(to(ios)).toHaveLength(0);
+    expect(await q(`SELECT 1 FROM push_log WHERE user_id=$1`, [ios.id])).toHaveLength(0);
   });
 
   it('nobody without a token, with reminders off, or with the nudge switched off gets it; bad tokens are removed', async () => {

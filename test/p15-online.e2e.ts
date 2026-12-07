@@ -147,6 +147,24 @@ describe('online now', () => {
     await waitFor(async () => (await online.total()) === 0);
   });
 
+  it('someone meditating is always online: a dropped socket keeps them online while the sit is live; stopping the sit ends it', async () => {
+    const a = await account(app);
+    const med = uuid();
+    const phone = await live(a.accessToken);
+    expect((await emit(phone, 'presence:start', { meditationId: med, kind: 'motd', lengthMin: 10, mode: 'solo' })).ok).toBe(true);
+    phone.close(); // app in the background / network blip: the sit is kept for 90 s, and so is "online"
+    await sleep(300);
+    expect((await online.isOnline([a.me.id])).has(a.me.id)).toBe(true);
+    expect(await online.total()).toBe(1);
+
+    // back again, the sit ends: still online while the app is open, offline once it is closed
+    const again = await live(a.accessToken);
+    expect((await emit(again, 'presence:stop', { meditationId: med })).ok).toBe(true);
+    expect((await online.isOnline([a.me.id])).has(a.me.id)).toBe(true);
+    again.close();
+    await waitFor(async () => !(await online.isOnline([a.me.id])).has(a.me.id));
+  });
+
   it('hiding the country takes the user off that country on the map at once', async () => {
     const a = await account(app);
     await setCountry(a.me.id, 'JP');
@@ -172,8 +190,8 @@ describe('online now', () => {
 
     for (const u of [a, b, c, h]) await live(u.accessToken);
     await waitFor(async () => (await online.total()) === 4);
-    const sid = uuid(), sA = await live(a.accessToken);
-    await emit(sA, 'presence:start', { meditationId: uuid(), sessionId: sid, kind: 'motd', lengthMin: 30, mode: 'solo' });
+    const sid = uuid(), sA = await live(a.accessToken), sit = uuid();
+    await emit(sA, 'presence:start', { meditationId: sit, sessionId: sid, kind: 'motd', lengthMin: 30, mode: 'solo' });
 
     const owner = track(await mustConnect(pod.url, '/admin', { token: await adminToken(app, await makeAdmin(db, 'owner')) }));
     const rec = recorder(owner, 'dashboard:kpis');
@@ -183,7 +201,8 @@ describe('online now', () => {
     expect(k.onlineCities).toEqual([{ c: 'PK', name: 'Lahore', lat: 31.5, lng: 74.4, n: 2 }, { c: 'DE', name: 'Berlin', lat: 52.5, lng: 13.4, n: 1 }]);
     expect(k.meditatingCities).toEqual([{ c: 'PK', name: 'Lahore', lat: 31.5, lng: 74.4, n: 1 }]);
 
-    // leaving removes the city at once; a person with the app closed is on no city
+    // leaving removes the city at once; a person with the app closed (and no sit going on) is on no city
+    await emit(sA, 'presence:stop', { meditationId: sit });
     for (const s of sockets) s.close();
     await waitFor(async () => (await online.total()) === 0);
     expect((await online.cities()).online).toEqual([]);

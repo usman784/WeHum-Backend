@@ -1,6 +1,23 @@
+import { sql } from 'drizzle-orm';
 import type { betaGrants, entitlements } from '../../db/schema';
 
-type Paid = Pick<typeof entitlements.$inferSelect, 'active' | 'expiresAt'> | null | undefined;
+type Paid = (Pick<typeof entitlements.$inferSelect, 'active' | 'expiresAt'> & { willRenew?: boolean }) | null | undefined;
+
+/**
+ * A renewing subscription stays live this long past its period end while the RENEWAL webhook is on its way (stores and
+ * RevenueCat often send it minutes late). EXPIRATION/CANCELLATION end it at once (they clear `active`/`willRenew`).
+ */
+export const RENEWAL_GRACE_MS = 60 * 60 * 1000;
+
+/** The one rule for "this paid entitlement gives access now". */
+export function paidLive(p: Paid, now = new Date()): boolean {
+  if (!p?.active) return false;
+  if (!p.expiresAt) return true; // lifetime / non-renewing without an end
+  return p.expiresAt.getTime() + (p.willRenew ? RENEWAL_GRACE_MS : 0) > now.getTime();
+}
+
+/** Same rule for SQL over an `entitlements` row aliased `e`. */
+export const PAID_LIVE_SQL = sql`(e.active and (e.expires_at is null or e.expires_at + (case when e.will_renew then interval '1 hour' else interval '0 hour' end) > now()))`;
 type Grant = Pick<typeof betaGrants.$inferSelect, 'expiresAt' | 'revokedAt'> | null | undefined;
 
 export type AccessSource = 'none' | 'paid' | 'beta' | 'paid+beta';
@@ -24,10 +41,11 @@ export interface Access {
  */
 export function resolveAccess(paid: Paid, grant: Grant, state: { suspended: boolean; deleting: boolean }, now = new Date()): Access {
   const blocked = state.suspended || state.deleting;
-  const paidActive = !!paid?.active && (!paid.expiresAt || paid.expiresAt > now);
+  const paidActive = paidLive(paid, now);
   const betaActive = !!grant && !grant.revokedAt && grant.expiresAt > now;
   const source: AccessSource = blocked ? 'none' : paidActive && betaActive ? 'paid+beta' : paidActive ? 'paid' : betaActive ? 'beta' : 'none';
-  const edges = [paidActive ? paid!.expiresAt : null, betaActive ? grant!.expiresAt : null].filter((d): d is Date => !!d);
+  const paidEdge = paidActive && paid!.expiresAt ? new Date(paid!.expiresAt.getTime() + (paid!.willRenew ? RENEWAL_GRACE_MS : 0)) : null;
+  const edges = [paidEdge, betaActive ? grant!.expiresAt : null].filter((d): d is Date => !!d);
   // with both live, access lasts until the later expiry; a paid entitlement without an expiry never lapses on its own
   const unbounded = paidActive && !paid!.expiresAt;
   const validUntil = unbounded || !edges.length ? null : new Date(Math.max(...edges.map((d) => d.getTime())));

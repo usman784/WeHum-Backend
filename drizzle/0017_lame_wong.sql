@@ -1,0 +1,1 @@
+ALTER TABLE "devices" ADD COLUMN "local_reminder" boolean DEFAULT false NOT NULL;

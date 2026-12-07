@@ -6,6 +6,7 @@ import { RealtimeBus } from '../src/infra/realtime-bus';
 import { EntitlementService } from '../src/modules/entitlements/entitlement.service';
 import { RcProcessor } from '../src/modules/subscriptions/rc.processor';
 import { RevenueCatClient } from '../src/modules/subscriptions/revenuecat.client';
+import { WebsiteRenewal } from '../src/modules/subscriptions/website-renewal';
 import { adminToken, bootApp, guest, http, makeAdmin, resetTestDb } from './helpers';
 
 let app: NestFastifyApplication;
@@ -54,12 +55,61 @@ beforeAll(async () => {
 afterAll(async () => { await db?.end(); await app?.close(); });
 beforeEach(() => { rcCalls.length = 0; subscriber = null; });
 
+describe('P6 admin gift to a brand-new account (never opened the app)', () => {
+  it('creates the RevenueCat subscriber before granting, and never reports a gift that RevenueCat refused', async () => {
+    const rc = app.get(RevenueCatClient);
+    const keep = rc.fetchImpl;
+    const known = new Set<string>();
+    let refuse = false;
+    // behaves like the real RevenueCat: a grant to an unknown subscriber is 404, a read creates the subscriber
+    rc.fetchImpl = (async (url: string, init?: RequestInit) => {
+      const id = decodeURIComponent(String(url).split('/subscribers/')[1]?.split('/')[0] ?? '');
+      if (!init?.method) { known.add(id); return new Response(JSON.stringify({ subscriber: { entitlements: {}, subscriptions: {} } }), { status: 200 }); }
+      return new Response('{}', { status: refuse || !known.has(id) ? 404 : 201 });
+    }) as typeof fetch;
+    try {
+      const ok = await http(app).post('/v1/admin/users', { email: `gift-${uuid().slice(-12)}@x.test`, password: 'Gift-Test-2026', plan: 'yearly' }, { token: adminTok });
+      expect(ok.status).toBe(201);
+      refuse = true;
+      const bad = await http(app).post('/v1/admin/users', { email: `gift-${uuid().slice(-12)}@x.test`, password: 'Gift-Test-2026', plan: 'yearly' }, { token: adminTok });
+      expect(bad.status).toBeGreaterThanOrEqual(500); // the admin sees the failure instead of a silent "created" without premium
+    } finally {
+      rc.fetchImpl = keep;
+    }
+  });
+});
+
 describe('P6 webhook', () => {
   it('needs the secret', async () => {
     const u = await newUser();
     expect((await http(app).post('/webhooks/revenuecat', ev('INITIAL_PURCHASE', u), { headers: { authorization: 'Bearer nope' } })).status).toBe(401);
     expect((await http(app).post('/webhooks/revenuecat', ev('INITIAL_PURCHASE', u), {})).status).toBe(401);
     expect((await http(app).post('/webhooks/revenuecat', { nope: true }, { headers: H })).status).toBe(400);
+  });
+
+  it('a renewing subscription stays active while a late RENEWAL webhook is on its way; EXPIRATION ends it at once', async () => {
+    const u = await newUser();
+    const ents = app.get(EntitlementService);
+    // the period ended 3 minutes ago and the store has not told us about the renewal yet (seen live: up to 4 min late)
+    await send(ev('INITIAL_PURCHASE', u, { expiration_at_ms: Date.now() + DAY, period_type: 'NORMAL' }));
+    await q(`UPDATE entitlements SET active = true, will_renew = true, expires_at = now() - interval '3 minutes' WHERE user_id = $1`, [u]);
+    expect((await ents.view(u)).active).toBe(true);
+    await send(ev('EXPIRATION', u, { expiration_at_ms: Date.now() - 3 * 60_000 }));
+    expect((await ents.view(u)).active).toBe(false);
+    // a cancelled (not renewing) subscription gets no grace past its end
+    const v = await newUser();
+    await send(ev('INITIAL_PURCHASE', v, { expiration_at_ms: Date.now() + DAY }));
+    await q(`UPDATE entitlements SET will_renew = false, expires_at = now() - interval '1 minute' WHERE user_id = $1`, [v]);
+    expect((await ents.view(v)).active).toBe(false);
+  });
+
+  it('lifetime (one-time purchase, no expiry): active for good, never renews, remembers the store', async () => {
+    const u = await newUser();
+    const ents = app.get(EntitlementService);
+    expect((await send(ev('NON_RENEWING_PURCHASE', u, { product_id: 'wehum_premium_lifetime', period_type: 'NORMAL', store: 'PLAY_STORE', expiration_at_ms: null, price: 199 }))).status).toBe(200);
+    expect(await ent(u)).toMatchObject({ active: true, product_id: 'wehum_premium_lifetime', will_renew: false, expires_at: null, store: 'play_store', billing_issue: false });
+    expect(await ents.isActive(u)).toBe(true);
+    expect(await ents.view(u)).toMatchObject({ active: true, productId: 'wehum_premium_lifetime', willRenew: false, expiresAt: null, store: 'play_store', source: 'paid' });
   });
 
   it('trial → paid → cancelled (still has access) → billing issue → expired; each step is on the entitlement and announced', async () => {
@@ -227,6 +277,53 @@ describe('P6 admin APIs', () => {
     expect(login.status).toBe(200);
     expect((await http(app).post('/v1/admin/users', body, { token: adminTok })).status).toBe(409);
     expect((await q(`SELECT 1 FROM audit_log WHERE action='user.create' AND target_id=$1`, [r.body.data.id])).length).toBe(1);
+  });
+
+  it('website member: start date (today or earlier) sets the term; renewing extends it before its end; unticked runs out; audited', async () => {
+    subscriber = { entitlements: { premium: { product_identifier: 'rc_promo_premium', expires_date: new Date(Date.now() + 20 * DAY).toISOString(), purchase_date: new Date().toISOString() } }, subscriptions: { rc_promo_premium: { period_type: 'promotional', store: 'promotional' } } };
+    const mail = () => `site-${uuid().slice(-12)}@x.test`;
+    const grants = () => rcCalls.filter((c) => c.url.endsWith('/promotional')).map((c) => (c.body as { end_time_ms: number }).end_time_ms);
+    // a future start, or a non-renewing term that is already over, is refused before any account exists
+    const later = new Date(Date.now() + 2 * DAY).toISOString().slice(0, 10);
+    expect((await http(app).post('/v1/admin/users', { email: mail(), password: 'longenough-1', plan: 'monthly', startDate: later }, { token: adminTok })).status).toBe(400);
+    const old = new Date(Date.now() - 40 * DAY).toISOString().slice(0, 10);
+    const over = { email: mail(), password: 'longenough-1', plan: 'monthly', startDate: old, renewing: false };
+    expect((await http(app).post('/v1/admin/users', over, { token: adminTok })).status).toBe(400);
+    expect(await q(`SELECT 1 FROM users WHERE email=$1`, [over.email])).toHaveLength(0);
+
+    // bought 10 days ago, monthly: the term ends 31 days after the purchase day, not 31 days from now
+    const start = new Date(Date.now() - 10 * DAY).toISOString().slice(0, 10);
+    rcCalls.length = 0;
+    const r = await http(app).post('/v1/admin/users', { email: mail(), password: 'longenough-1', plan: 'monthly', startDate: start }, { token: adminTok });
+    expect(r.status).toBe(201);
+    const id = r.body.data.id as string;
+    const end = Date.parse(`${start}T00:00:00Z`) + 31 * DAY;
+    expect(grants()).toEqual([end]);
+    expect(r.body.data.website).toMatchObject({ plan: 'monthly', renewing: true, startedAt: `${start}T00:00:00.000Z` });
+    const detail = (await http(app).get(`/v1/admin/users/${id}`, { token: adminTok })).body.data.membership;
+    expect(detail).toMatchObject({ label: 'Monthly · website', status: 'active', willRenew: true, website: { plan: 'monthly', renewing: true } });
+
+    // the hourly job: not due yet; due a day before the end -> one more 31-day term, once
+    const renew = app.get(WebsiteRenewal);
+    expect(await renew.run()).toEqual({ due: 0, renewed: 0 });
+    rcCalls.length = 0;
+    expect(await renew.run(end - 12 * 3_600_000)).toEqual({ due: 1, renewed: 1 });
+    expect(grants()).toEqual([end + 31 * DAY]);
+    expect(await renew.run(end - 11 * 3_600_000)).toEqual({ due: 0, renewed: 0 });
+
+    // Raphael unticks "Renewing" (member cancelled): editors may not; no more terms; access runs to the current end
+    expect((await http(app).patch(`/v1/admin/users/${id}/membership`, { renewing: false }, { token: editor })).status).toBe(403);
+    const off = await http(app).patch(`/v1/admin/users/${id}/membership`, { renewing: false }, { token: adminTok });
+    expect(off.status).toBe(200);
+    expect(off.body.data).toMatchObject({ renewing: false });
+    expect((await http(app).get(`/v1/admin/users/${id}`, { token: adminTok })).body.data.membership).toMatchObject({ status: 'cancelling', willRenew: false });
+    rcCalls.length = 0;
+    expect(await renew.run(end + 31 * DAY - 3_600_000)).toEqual({ due: 0, renewed: 0 });
+    expect(grants()).toEqual([]);
+    expect((await q(`SELECT 1 FROM audit_log WHERE action='user.membership' AND target_id=$1`, [id])).length).toBe(1);
+    // someone without a website membership has nothing to switch
+    const plain = await http(app).post('/v1/admin/users', { email: mail(), password: 'longenough-1' }, { token: adminTok });
+    expect((await http(app).patch(`/v1/admin/users/${plain.body.data.id}/membership`, { renewing: false }, { token: adminTok })).status).toBe(404);
   });
 
   it('end the Founding offer: owner/admin only, once, audited, offering switched', async () => {

@@ -21,7 +21,7 @@ import { CdnSigner } from '../../infra/cdn';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { opaqueToken, sha256, TokensService } from './tokens.service';
 
-export interface DeviceInfo { installId: string; platform: 'ios' | 'android'; appVersion: string; osVersion?: string; model?: string }
+export interface DeviceInfo { installId: string; platform: 'ios' | 'android'; appVersion: string; osVersion?: string; model?: string; timezone?: string }
 type Tx = Parameters<Parameters<DB['transaction']>[0]>[0];
 
 /** Apple's private relay addresses say nothing about the person, so the first name is the better seed. */
@@ -213,7 +213,7 @@ export class AuthService {
       await this.db.transaction((tx) => this.attach(tx, userId, provider, id.sub, id));
     } else {
       userId = await this.db.transaction(async (tx) => {
-        const nid = await this.newAccount(tx, id);
+        const nid = await this.newAccount(tx, { ...id, timezone: device?.timezone });
         await tx.insert(authIdentities).values({ id: uuid(), userId: nid, provider, providerUid: id.sub });
         return nid;
       });
@@ -254,8 +254,10 @@ export class AuthService {
 
   private async loginResult(userId: string, device: DeviceInfo | null, mergeToken: string | null) {
     await this.assertUsable(userId); // before anything is touched: no device re-pointing, no last-active update
-    const deviceId = device ? await this.upsertDevice(this.db, userId, device) : null;
-    await this.db.update(users).set({ lastActiveAt: new Date() }).where(eq(users.id, userId));
+    const deviceId = await this.db.transaction(async (tx) => {
+      await tx.update(users).set({ lastActiveAt: new Date(), timezone: device?.timezone }).where(eq(users.id, userId));
+      return device ? this.upsertDevice(tx, userId, device) : null;
+    });
     return { ...(await this.session(userId, deviceId, device?.installId)), mergeToken };
   }
 
@@ -314,7 +316,7 @@ export class AuthService {
       await this.db.transaction((tx) => this.attach(tx, userId, 'email', row.email, { email: row.email, emailVerified: true }));
     } else {
       userId = await this.db.transaction(async (tx) => {
-        const nid = await this.newAccount(tx, { email: row.email, emailVerified: true });
+        const nid = await this.newAccount(tx, { email: row.email, emailVerified: true, timezone: device?.timezone });
         await tx.insert(authIdentities).values({ id: uuid(), userId: nid, provider: 'email', providerUid: row.email });
         return nid;
       });

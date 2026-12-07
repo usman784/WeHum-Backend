@@ -1,3 +1,4 @@
+import { WebsiteRenewal } from '../modules/subscriptions/website-renewal';
 import { Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Worker } from 'bullmq';
@@ -49,6 +50,7 @@ export class WorkerRunner implements OnModuleInit, OnApplicationShutdown {
         if (job.name === 'push.trial') return this.moduleRef.get(PushService, { strict: false }).trialEnding();
         if (job.name === 'rc.process') return this.rc.process(job.data.eventId);
         if (job.name === 'rc.reconcile') return this.rc.reconcile();
+        if (job.name === 'members.renew') return this.moduleRef.get(WebsiteRenewal, { strict: false }).run();
         // resolved lazily: the realtime module imports this one
         if (job.name === 'group.start') return this.moduleRef.get(GroupStartService, { strict: false }).fire(job.data.date, job.data.startsAt);
         this.log.warn(`unknown cron job ${job.name}`);

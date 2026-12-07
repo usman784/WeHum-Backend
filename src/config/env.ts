@@ -36,6 +36,8 @@ const schema = z.object({
   FCM_SERVICE_ACCOUNT_JSON: z.string().default(''),
   REVENUECAT_WEBHOOK_SECRET: z.string().default(''),
   REVENUECAT_API_KEY_V2: z.string().default(''),
+  /** Secret key made with "API version V1": the /v1/subscribers calls need it (a v2 key gets 403 there). */
+  REVENUECAT_API_KEY_V1: z.string().default(''),
   REVENUECAT_PROJECT_ID: z.string().default(''),
   /** Offering the app gets once the Founding offer is closed. */
   REVENUECAT_REGULAR_OFFERING: z.string().default('regular'),

@@ -120,6 +120,20 @@
       "when": 1794477834536,
       "tag": "0016_striped_the_fallen",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796296453445,
+      "tag": "0017_lame_wong",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796300105028,
+      "tag": "0018_organic_betty_brant",
+      "breakpoints": true
     }
   ]
 }

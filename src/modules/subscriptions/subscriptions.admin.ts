@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Injectable, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Injectable, Param, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { and, desc, eq, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyReply } from 'fastify';
@@ -8,13 +8,15 @@ import { AdminRoles } from '../../common/auth';
 import { AppError } from '../../common/errors';
 import { clampLimit, decodeCursor, encodeCursor } from '../../common/pagination';
 import { Zod } from '../../common/zod';
-import { entitlements, offers, subscriptionEvents, users } from '../../db/schema';
+import { entitlements, offers, subscriptionEvents, users, websiteMemberships } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
 import { CONTENT_ROLES, MANAGER_ROLES } from '../admin-auth/rbac';
+import { paidLive } from '../entitlements/access';
 import { AdminWriter, CurrentActor, type Actor } from '../admin/admin-writer';
 import { cursorQuery, IdParam } from '../admin/dto';
 import { FOUNDING_PRODUCT, RcProcessor } from './rc.processor';
+import { DAY, PLAN_DAYS, termEnd } from './website-renewal';
 import { RevenueCatClient } from './revenuecat.client';
 import { env } from '../../config/env';
 import { AuthService } from '../auth/auth.service';
@@ -24,12 +26,17 @@ const Tabs = ['all', 'trial', 'annual', 'monthly', 'problem', 'cancelled'] as co
 const MembersQuery = z.object({ tab: z.enum(Tabs).default('all'), ...cursorQuery });
 const EventsQuery = z.object(cursorQuery);
 const GiftDto = z.object({ days: z.number().int().min(1).max(365) }).strict();
-const PLAN_DAYS = { monthly: 31, yearly: 366 } as const;
 const CreateMemberDto = z.object({
   email: z.string().email().max(254), password: z.string().min(8).max(128),
   firstName: z.string().trim().max(60).optional(), lastName: z.string().trim().max(60).optional(),
   plan: z.enum(['none', 'monthly', 'yearly']).default('none'),
+  /** The day the member bought it on the website (YYYY-MM-DD, today or earlier); the term runs from this day. Default today. */
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)), 'Not a date').optional(),
+  /** Extend by another term at its end. Unticked: access ends when the current term ends. */
+  renewing: z.boolean().default(true),
 }).strict();
+const MembershipDto = z.object({ renewing: z.boolean() }).strict();
+const websiteView = (w: typeof websiteMemberships.$inferSelect) => ({ plan: w.plan, startedAt: w.startedAt, endsAt: w.endsAt, renewing: w.renewing });
 const IdP = new Zod(IdParam);
 
 const isMonthly = sql`${entitlements.productId} ilike '%monthly%'`;
@@ -104,7 +111,7 @@ export class SubscriptionsAdminService {
     return {
       data: page.map((r) => ({
         userId: r.e.userId, name: r.name, email: r.email, country: r.country, productId: r.e.productId, periodType: r.e.periodType, store: r.e.store,
-        active: r.e.active && (!r.e.expiresAt || r.e.expiresAt > new Date()), startedAt: r.e.startedAt, expiresAt: r.e.expiresAt, willRenew: r.e.willRenew, billingIssue: r.e.billingIssue, isFounding: r.e.isFounding,
+        active: paidLive(r.e), startedAt: r.e.startedAt, expiresAt: r.e.expiresAt, willRenew: r.e.willRenew, billingIssue: r.e.billingIssue, isFounding: r.e.isFounding,
       })),
       meta: { nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.e.updatedAt.toISOString(), page.at(-1)!.e.userId) : null },
     };
@@ -137,12 +144,44 @@ export class SubscriptionsAdminService {
     return this.summary().then((s) => s.founding);
   }
 
-  /** Website buyers: an email + password account made by an admin, optionally with a monthly or yearly premium. */
+  /**
+   * Website buyers: an email + password account made by an admin, optionally with a monthly or yearly premium that runs
+   * from the purchase day (`startDate`). A renewing one that started long ago is in a later term already: it runs to that term's end.
+   */
   async createMember(actor: Actor, b: z.infer<typeof CreateMemberDto>) {
+    const now = Date.now();
+    let term: { start: Date; end: Date } | null = null;
+    if (b.plan !== 'none') {
+      const start = b.startDate ? new Date(`${b.startDate}T00:00:00Z`) : new Date(now);
+      // checked before the account exists: a refused date never leaves an account behind
+      if (start.getTime() > now + DAY) throw new AppError('VALIDATION_FAILED', 'The start date cannot be in the future', { fields: [{ path: 'startDate', message: 'Today or earlier' }] });
+      let end = termEnd(start, b.plan);
+      if (end.getTime() <= now && !b.renewing) throw new AppError('VALIDATION_FAILED', 'This membership has already ended (start date + term is in the past)', { fields: [{ path: 'startDate', message: 'The term is over' }] });
+      while (end.getTime() <= now) end = new Date(end.getTime() + PLAN_DAYS[b.plan] * DAY);
+      term = { start, end };
+    }
     const id = await this.auth.createByAdmin(b);
-    await this.writer.run(actor, { action: 'user.create', type: 'user', id }, async () => ({ result: null, after: { email: b.email.toLowerCase(), plan: b.plan } }));
-    if (b.plan === 'none') return { id, active: false, expiresAt: null };
-    return { id, ...(await this.gift(actor, id, PLAN_DAYS[b.plan])) };
+    await this.writer.run(actor, { action: 'user.create', type: 'user', id }, async () => ({
+      result: null, after: { email: b.email.toLowerCase(), plan: b.plan, ...(term && { startDate: term.start.toISOString().slice(0, 10), endsAt: term.end.toISOString(), renewing: b.renewing }) },
+    }));
+    if (!term || b.plan === 'none') return { id, active: false, expiresAt: null, website: null };
+    await this.rc.grantPromotional(id, term.end);
+    const [w] = await this.db.insert(websiteMemberships).values({ userId: id, plan: b.plan, startedAt: term.start, endsAt: term.end, renewing: b.renewing }).returning();
+    const row = await this.proc.syncUser(id);
+    return { id, active: row.active, expiresAt: row.expiresAt, website: websiteView(w!) };
+  }
+
+  /** Raphael unticks "Renewing" when a website member cancels: access stays until the current term ends, then stops. */
+  async setRenewing(actor: Actor, userId: string, renewing: boolean) {
+    const [w] = await this.db.select().from(websiteMemberships).where(eq(websiteMemberships.userId, userId));
+    if (!w) throw new AppError('NOT_FOUND', 'This person has no website membership');
+    if (renewing && w.endsAt.getTime() <= Date.now()) throw new AppError('INVALID_STATE', 'This membership has ended; add premium again instead');
+    if (w.renewing === renewing) return websiteView(w);
+    const [after] = await this.writer.run(actor, { action: 'user.membership', type: 'user', id: userId }, async (tx) => {
+      const r = await tx.update(websiteMemberships).set({ renewing, updatedAt: new Date() }).where(eq(websiteMemberships.userId, userId)).returning();
+      return { result: r, before: { renewing: w.renewing }, after: { renewing } };
+    });
+    return websiteView(after!);
   }
 
   /** Support gift: free premium for N days through RevenueCat, then the entitlement is re-read. */
@@ -173,5 +212,6 @@ export class SubscriptionsAdminController {
   @AdminRoles(...CONTENT_ROLES) @Get('subscriptions/events') events(@Query(new Zod(EventsQuery)) q: z.infer<typeof EventsQuery>) { return this.subs.events(q); }
   @AdminRoles(...MANAGER_ROLES) @HttpCode(200) @Post('offers/founding/close') close(@CurrentActor() a: Actor) { return this.subs.closeFounding(a); }
   @AdminRoles(...MANAGER_ROLES) @HttpCode(201) @Post('users') createMember(@CurrentActor() a: Actor, @Body(new Zod(CreateMemberDto)) b: z.infer<typeof CreateMemberDto>) { return this.subs.createMember(a, b); }
+  @AdminRoles(...MANAGER_ROLES) @Patch('users/:id/membership') membership(@CurrentActor() a: Actor, @Param('id', IdP) id: string, @Body(new Zod(MembershipDto)) b: z.infer<typeof MembershipDto>) { return this.subs.setRenewing(a, id, b.renewing); }
   @AdminRoles(...MANAGER_ROLES) @HttpCode(200) @Post('users/:id/gift') gift(@CurrentActor() a: Actor, @Param('id', IdP) id: string, @Body(new Zod(GiftDto)) b: z.infer<typeof GiftDto>) { return this.subs.gift(a, id, b.days); }
 }

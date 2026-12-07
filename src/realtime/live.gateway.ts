@@ -47,6 +47,9 @@ const Refresh = z.object({ token: z.string().min(20).max(4096) }).strict();
 interface LiveSocketData { user: OnlineUser; installId?: string; ver: number; exp: number; rooms: Set<string>; lobbies: Set<string>; clear?: () => void }
 type LiveSocket = Socket & { data: LiveSocketData };
 
+/** The online entry a live sit holds, next to the user's sockets. */
+const meditatingKey = (meditationId: string) => `pz:${meditationId}`;
+
 /** `/live`: the mobile app (spec §7.2). Websocket only; the server keeps no per-socket state that a reconnect cannot rebuild. */
 @Injectable()
 @WebSocketGateway({ namespace: '/live' })
@@ -127,6 +130,8 @@ export class LiveGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   }
 
   // ───────────── online (CMS: green dot, "Online now", the map)
+  // Someone meditating is always online: each presence start/beat holds an extra entry next to the sockets, so a dropped
+  // socket (app in the background, network blip, pod restart) keeps them online exactly as long as the sit is live (90 s).
   private async cameOnline(u: LiveSocketData['user'], socketIds: string[]) {
     try {
       if (await this.online.touch(u, socketIds)) await this.bus.publish('users:presence', { id: u.id, online: true, at: Date.now() });
@@ -226,6 +231,7 @@ export class LiveGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       const b = PresenceStart.parse(body);
       const r = await this.presence.start({ meditationId: b.meditationId, userId: socket.data.user.id, sessionId: b.sessionId, country: socket.data.user.country, mode: b.mode });
       if (r === 'forbidden') return fail('FORBIDDEN');
+      await this.cameOnline(socket.data.user, [meditatingKey(b.meditationId)]);
       const snap = await this.live.snapshot(utcToday());
       return ok({ together: { people: snap.total ?? 0, countries: snap.countries ?? 0 } });
     });
@@ -235,14 +241,21 @@ export class LiveGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   @SubscribeMessage('presence:beat')
   presenceBeat(@ConnectedSocket() socket: LiveSocket, @MessageBody() body: unknown) {
     return safely(async () => {
-      const found = await this.presence.beat(MeditationRef.parse(body).meditationId, socket.data.user.id);
+      const { meditationId } = MeditationRef.parse(body);
+      const found = await this.presence.beat(meditationId, socket.data.user.id);
+      if (found) await this.cameOnline(socket.data.user, [meditatingKey(meditationId)]);
       return found ? ok({}) : fail('NOT_FOUND');
     });
   }
 
   @SubscribeMessage('presence:stop')
   presenceStop(@ConnectedSocket() socket: LiveSocket, @MessageBody() body: unknown) {
-    return safely(async () => { await this.presence.stop(MeditationRef.parse(body).meditationId, socket.data.user.id); return ok({}); });
+    return safely(async () => {
+      const { meditationId } = MeditationRef.parse(body);
+      await this.presence.stop(meditationId, socket.data.user.id);
+      await this.wentOffline(socket.data.user.id, meditatingKey(meditationId)); // offline only if no socket is left either
+      return ok({});
+    });
   }
 
   @SubscribeMessage('lobby:join')

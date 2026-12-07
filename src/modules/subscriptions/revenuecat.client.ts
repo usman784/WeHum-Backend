@@ -19,10 +19,12 @@ export class RevenueCatClient {
   fetchImpl: typeof fetch = (input, init) => fetch(input, init);
 
   private async call(path: string, init: RequestInit = {}) {
-    if (!env.REVENUECAT_API_KEY_V2) throw new AppError('DEPENDENCY_DOWN', 'RevenueCat is not configured');
+    // RevenueCat keys are per API version: a v2 secret key is refused (403) on the /v1 endpoints, so each path uses its own
+    const key = path.startsWith('/v1/') ? env.REVENUECAT_API_KEY_V1 || env.REVENUECAT_API_KEY_V2 : env.REVENUECAT_API_KEY_V2;
+    if (!key) throw new AppError('DEPENDENCY_DOWN', 'RevenueCat is not configured');
     const res = await this.fetchImpl(`${env.REVENUECAT_BASE_URL}${path}`, {
       ...init,
-      headers: { Authorization: `Bearer ${env.REVENUECAT_API_KEY_V2}`, 'content-type': 'application/json', ...(init.headers ?? {}) },
+      headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', ...(init.headers ?? {}) },
       signal: AbortSignal.timeout(8000),
     });
     if (res.status === 404) return null;
@@ -47,9 +49,12 @@ export class RevenueCatClient {
 
   /** Free premium until `endsAt` (support gift). */
   async grantPromotional(appUserId: string, endsAt: Date) {
-    await this.call(`/v1/subscribers/${encodeURIComponent(appUserId)}/entitlements/premium/promotional`, {
-      method: 'POST', body: JSON.stringify({ end_time_ms: endsAt.getTime() }),
-    });
+    const path = `/v1/subscribers/${encodeURIComponent(appUserId)}`;
+    // RevenueCat answers 404 to a grant for a subscriber it has never seen (an account made in the CMS that never opened the app):
+    // this read creates the subscriber first
+    await this.call(path);
+    const r = await this.call(`${path}/entitlements/premium/promotional`, { method: 'POST', body: JSON.stringify({ end_time_ms: endsAt.getTime() }) });
+    if (!r) throw new AppError('DEPENDENCY_DOWN', 'RevenueCat did not grant premium'); // never report a gift that did not happen
   }
 
   /** Account deletion: RevenueCat forgets this subscriber (their store subscription is not cancelled by this). */
