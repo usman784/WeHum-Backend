@@ -6,9 +6,15 @@ export const PROTECTED: Record<Repo, string[]> = {
     'src/db/schema.ts', 'drizzle/**', 'src/modules/auth/**', 'src/modules/admin-auth/**', 'src/modules/subscriptions/**', 'src/modules/entitlements/**',
     'src/modules/beta/**', 'src/modules/users-admin/**', 'src/modules/bug-reports/**', 'src/common/auth.ts', 'src/config/**', 'deploy/**', '.github/**',
     'ops/**', 'package.json', 'package-lock.json', 'openapi/**', 'src/realtime/socket-events.ts',
+    // code that runs in CI or sets the security boundary
+    '.npmrc', 'Dockerfile', 'docker-compose.yml', 'vitest.config.ts', 'tsconfig.json', 'tsconfig.build.json', 'scripts/**', 'src/main.ts', 'src/app.factory.ts',
+    'src/app.module.ts', 'src/infra/**', 'src/common/**', 'src/modules/admin/**', 'test/setup-env.ts',
   ],
-  cms: ['.github/**', 'deploy/**', 'package.json', 'pnpm-lock.yaml', 'src/lib/rbac.ts', 'openapi/**', 'src/lib/socket-events.ts', 'src/lib/api-types.ts'],
-  app: ['.github/**', 'pubspec.yaml', 'pubspec.lock', 'android/**', 'ios/**', 'lib/core/realtime/socket_events.dart'],
+  cms: [
+    '.github/**', 'deploy/**', 'package.json', 'pnpm-lock.yaml', 'src/lib/rbac.ts', 'openapi/**', 'src/lib/socket-events.ts', 'src/lib/api-types.ts',
+    '.npmrc', 'vite.config.ts', 'vitest.config.ts', 'playwright.config.ts', 'tsconfig.json', 'scripts/**', 'src/lib/api.ts', 'src/lib/session.ts',
+  ],
+  app: ['.github/**', 'pubspec.yaml', 'pubspec.lock', 'android/**', 'ios/**', 'lib/core/realtime/socket_events.dart', 'lib/core/network/**', 'lib/core/config/**', 'env/**'],
 };
 const TEST_FILE = /(\.e2e\.ts|\.test\.tsx?|\.spec\.tsx?|_test\.dart)$/;
 export const MAX_LINES = 300, MAX_FILES = 10;

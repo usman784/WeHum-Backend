@@ -27,7 +27,8 @@ for r in backend cms app; do
   git checkout -b "$BRANCH"
   git add -A
   git -c user.name="$GIT_NAME" -c user.email="$GIT_EMAIL" commit -q -m "fix: $CODE $TITLE"
-  if ! git push -q origin "$BRANCH"; then post "$(jq -n --arg r "Could not push $r" --arg u "$RUN_URL" '{state:"failed", reason:$r, runUrl:$u}')"; exit 0; fi
+  # the checkouts keep no credentials (persist-credentials: false): the token is used for this push only
+  if ! git push -q "https://x-access-token:${GH_TOKEN}@github.com/${REPO[$r]}.git" "$BRANCH"; then post "$(jq -n --arg r "Could not push $r" --arg u "$RUN_URL" '{state:"failed", reason:$r, runUrl:$u}')"; exit 0; fi
   URL=$(gh pr create --repo "${REPO[$r]}" --base main --head "$BRANCH" --title "fix: $CODE $TITLE" --body-file "$GITHUB_WORKSPACE/ticket/pr-body.md")
   PRS=$(jq -c --arg r "$r" --argjson n "${URL##*/}" '. + [{repo:$r, number:$n}]' <<<"$PRS")
 done

@@ -14,6 +14,7 @@ import { adminToken, bootApp, clearRates, guest, http, makeAdmin, resetTestDb } 
 type Call = { method: string; path: string; body: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
 const gh = {
   calls: [] as Call[],
+  ref: '', // head branch the fake PRs report
   files: {} as Record<string, { filename: string; additions: number; deletions: number }[]>, // "repo#n"
   checks: {} as Record<string, { status: string; conclusion: string | null }[]>, // sha
   failMerge: false,
@@ -33,7 +34,7 @@ const startGitHub = () => new Promise<void>((ok) => {
       if ((m = path.match(/^\/repos\/wehum-test\/([\w-]+)\/pulls\/(\d+)\/files/))) return json(res, 200, gh.files[`${m[1]}#${m[2]}`] ?? []);
       if (method === 'GET' && (m = path.match(/^\/repos\/wehum-test\/([\w-]+)\/pulls\/(\d+)$/))) {
         const f = gh.files[`${m[1]}#${m[2]}`] ?? [];
-        return json(res, 200, { html_url: `https://github.com/wehum-test/${m[1]}/pull/${m[2]}`, node_id: `PR_${m[1]}_${m[2]}`, head: { sha: `sha-${m[1]}-${m[2]}` }, additions: f.reduce((s, x) => s + x.additions, 0), deletions: 0, changed_files: f.length, state: 'open', merged: false });
+        return json(res, 200, { html_url: `https://github.com/wehum-test/${m[1]}/pull/${m[2]}`, node_id: `PR_${m[1]}_${m[2]}`, head: { sha: `sha-${m[1]}-${m[2]}`, ref: gh.ref }, additions: f.reduce((s, x) => s + x.additions, 0), deletions: 0, changed_files: f.length, state: 'open', merged: false });
       }
       if ((m = path.match(/^\/repos\/wehum-test\/[\w-]+\/commits\/([\w-]+)\/check-runs/))) return json(res, 200, { check_runs: gh.checks[m[1]!] ?? [] });
       if (method === 'PUT' && path.endsWith('/merge')) return gh.failMerge ? json(res, 405, { message: 'Not mergeable' }) : json(res, 200, { sha: 'merged-sha', merged: true });
@@ -138,6 +139,7 @@ describe('P20 fix pipeline (operator only)', () => {
 
     gh.files['WeHum-Backend#11'] = [{ filename: 'src/modules/today/today.service.ts', additions: 6, deletions: 2 }, { filename: 'test/p4-today.e2e.ts', additions: 20, deletions: 0 }];
     gh.checks['sha-WeHum-Backend-11'] = [{ status: 'in_progress', conclusion: null }];
+    gh.ref = `bugfix/${r.code}-${run.id.slice(0, 8)}`;
     const pr = await h().post(`/agent/bug-fix-runs/${run.id}`, { state: 'pr_open', prs: [{ repo: 'backend', number: 11 }], summary: 'The timer was cleared twice.', releaseTarget: ['backend'] }, agent);
     expect(pr.body.data.state).toBe('pr_open');
     expect(await hook('check_suite', { action: 'completed', repository: { name: 'WeHum-Backend' }, check_suite: { head_sha: 'sha-WeHum-Backend-11' } }, 'sha256=bad')).toBe(401);
@@ -160,6 +162,7 @@ describe('P20 fix pipeline (operator only)', () => {
     const run = (await until(() => runOf(r.id), (x) => !!x))!;
     gh.files['WeHum-App#5'] = [{ filename: 'android/app/build.gradle.kts', additions: 1, deletions: 1 }, { filename: 'test/player_test.dart', additions: 10, deletions: 0 }];
     gh.checks['sha-WeHum-App-5'] = [{ status: 'completed', conclusion: 'success' }];
+    gh.ref = `bugfix/${r.code}-${run.id.slice(0, 8)}`;
     await h().post(`/agent/bug-fix-runs/${run.id}`, { state: 'pr_open', prs: [{ repo: 'app', number: 5 }], summary: 'Gradle fix', releaseTarget: ['app'] }, agent);
     const waiting = await runOf(r.id);
     expect(waiting).toMatchObject({ state: 'needs_approval', reason: expect.stringContaining('protected paths: app/android/app/build.gradle.kts') });
@@ -183,6 +186,7 @@ describe('P20 fix pipeline (operator only)', () => {
     const run = (await until(() => runOf(r.id), (x) => !!x))!;
     gh.files['WeHum-CMS#7'] = [{ filename: 'src/features/x/Page.tsx', additions: 3, deletions: 1 }, { filename: 'src/features/x/Page.test.tsx', additions: 9, deletions: 0 }];
     gh.checks['sha-WeHum-CMS-7'] = [{ status: 'completed', conclusion: 'failure' }];
+    gh.ref = `bugfix/${r.code}-${run.id.slice(0, 8)}`;
     await h().post(`/agent/bug-fix-runs/${run.id}`, { state: 'pr_open', prs: [{ repo: 'cms', number: 7 }], releaseTarget: ['cms'] }, agent);
     expect((await runOf(r.id))!.reason).toBe('CI failed on cms\nAuto-merge is off');
     gh.failMerge = true;
@@ -195,6 +199,7 @@ describe('P20 fix pipeline (operator only)', () => {
     const run = (await until(() => runOf(r.id), (x) => !!x))!;
     gh.files['WeHum-Backend#12'] = [{ filename: 'src/x.ts', additions: 1, deletions: 0 }];
     gh.checks['sha-WeHum-Backend-12'] = [{ status: 'completed', conclusion: 'success' }];
+    gh.ref = `bugfix/${r.code}-${run.id.slice(0, 8)}`;
     await h().post(`/agent/bug-fix-runs/${run.id}`, { state: 'pr_open', prs: [{ repo: 'backend', number: 12 }] }, agent);
     expect((await runOf(r.id))!.reason).toContain('No test was added');
     const rej = await h().post(`/v1/admin/bug-fix-runs/${run.id}/reject`, { reason: 'Wrong place' }, { token: operator });
@@ -229,6 +234,7 @@ describe('P20 fix pipeline (operator only)', () => {
     const run = (await until(() => runOf(r.id), (x) => !!x))!;
     gh.files['WeHum-App#8'] = [{ filename: 'lib/x.dart', additions: 1, deletions: 0 }, { filename: 'test/x_test.dart', additions: 1, deletions: 0 }];
     gh.checks['sha-WeHum-App-8'] = [{ status: 'completed', conclusion: 'success' }];
+    gh.ref = `bugfix/${r.code}-${run.id.slice(0, 8)}`;
     await h().post(`/agent/bug-fix-runs/${run.id}`, { state: 'pr_open', prs: [{ repo: 'app', number: 8 }], releaseTarget: ['app'] }, agent);
     expect((await runOf(r.id))!.state).toBe('merged');
     const rev = await h().post(`/v1/admin/bug-fix-runs/${run.id}/revert`, {}, { token: operator });

@@ -36,7 +36,7 @@ export async function createApp(opts: { logger?: boolean } = {}) {
   });
   // GitHub signs the exact bytes: keep them for the HMAC check before the JSON parser runs
   app.getHttpAdapter().getInstance().addHook('preParsing', async (req, _reply, payload) => {
-    if (req.url !== '/webhooks/github') return payload;
+    if (req.url !== '/webhooks/github' || !req.headers['x-hub-signature-256']) return payload; // unsigned calls are refused later without buffering
     const chunks: Buffer[] = [];
     for await (const c of payload) chunks.push(c as Buffer);
     const raw = Buffer.concat(chunks);

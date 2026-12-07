@@ -30,7 +30,7 @@ export class GitHubClient {
   private r(repo: Repo) { return `/repos/${env.GITHUB_OWNER}/${this.names[repo]}`; }
 
   dispatch(payload: Record<string, unknown>) { return this.call('POST', `${this.r('backend')}/dispatches`, { event_type: 'bugfix', client_payload: payload }); }
-  pull(repo: Repo, n: number) { return this.call<{ html_url: string; node_id: string; head: { sha: string }; additions: number; deletions: number; changed_files: number; state: string; merged: boolean }>('GET', `${this.r(repo)}/pulls/${n}`); }
+  pull(repo: Repo, n: number) { return this.call<{ html_url: string; node_id: string; head: { sha: string; ref: string }; additions: number; deletions: number; changed_files: number; state: string; merged: boolean }>('GET', `${this.r(repo)}/pulls/${n}`); }
   pullFiles(repo: Repo, n: number) { return this.call<{ filename: string; previous_filename?: string; additions: number; deletions: number }[]>('GET', `${this.r(repo)}/pulls/${n}/files?per_page=100`); }
   checkRuns(repo: Repo, sha: string) { return this.call<{ check_runs: { status: string; conclusion: string | null }[] }>('GET', `${this.r(repo)}/commits/${sha}/check-runs?per_page=100`); }
   /** `sha` = the head that was checked: GitHub refuses (409) if the branch moved since. */

@@ -162,8 +162,12 @@ export class BugFixService {
     }
     const prs: Pr[] = [];
     const files: { repo: Repo; files: { filename: string; additions: number; deletions: number }[] }[] = [];
+    const [report] = await this.db.select().from(bugReports).where(eq(bugReports.id, run.reportId));
+    const branch = `bugfix/${codeOf(report!)}-${run.id.slice(0, 8)}`; // the branch open-prs.sh pushes for this run
     for (const p of b.prs ?? []) {
       const [pull, f] = await Promise.all([this.gh.pull(p.repo, p.number), this.gh.pullFiles(p.repo, p.number)]);
+      // a caller holding the agent token must not be able to point the run at some other PR
+      if (pull.state !== 'open' || pull.merged || pull.head.ref !== branch) throw new AppError('VALIDATION_FAILED', `${p.repo} #${p.number} is not the open pull request of this run`);
       prs.push({ repo: p.repo, number: p.number, url: pull.html_url, nodeId: pull.node_id, headSha: pull.head.sha, ci: 'pending', additions: pull.additions, deletions: pull.deletions, files: pull.changed_files, merged: false, mergedAt: null, deployed: false, revertUrl: null });
       files.push({ repo: p.repo, files: f });
     }

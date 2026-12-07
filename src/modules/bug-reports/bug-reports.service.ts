@@ -234,7 +234,8 @@ export class BugReportsService {
         status, resolvedAt: DONE.has(status) ? (cur.resolvedAt ?? new Date()) : null,
       };
       const [row] = await tx.update(bugReports).set(set).where(eq(bugReports.id, id)).returning();
-      return { result: row!, before: cur, after: row };
+      // the audit log is read by client admins: pipeline states show as their plain names
+      return { result: row!, before: { ...cur, status: clientStatus(cur.status) }, after: { ...row!, status: clientStatus(row!.status) } };
     });
     this.emit('bugreport:changed', { id, userId: out.userId, status: out.status });
     return this.get(id, operator);
