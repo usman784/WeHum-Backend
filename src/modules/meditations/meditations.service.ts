@@ -75,7 +75,7 @@ export class MeditationsService {
       if (out!.userId !== user.id) throw new AppError('ALREADY_EXISTS', 'This id is already used');
     } else {
       await this.afterInsert(user.id, date, counted, b.durationSec, u.country);
-      if (counted && b.completed && sess) await this.notifyPracticed(user.id, sess.id, b.startedAt);
+      if (counted && sess) await this.notifyPracticed(user.id, sess.id, b.startedAt);
       await this.queues.add(QUEUES.stats, 'meditation', { meditationId: b.id }, { jobId: `stats-${b.id}`, attempts: 3, backoff: { type: 'exponential', delay: 2000 } });
     }
     return { created, result: await this.result(user, out!, u.isGuest) };
@@ -87,12 +87,12 @@ export class MeditationsService {
   }
 
   /**
-   * Meditations the person has finished at least once (completed and counted), one row per meditation, free or premium alike.
+   * Meditations the person has practiced at least once (a counted sit: ≥ 3 min, or half of a short one; finishing is not required), one row per meditation, free or premium alike.
    * Drives the "Practiced" mark and the Library filter.
    */
   async practiced(userId: string) {
     const rows = await this.db.select({ sessionId: meditations.sessionId, n: sql<number>`count(*)::int`, last: sql<Date>`max(${meditations.startedAt})` }).from(meditations)
-      .where(and(eq(meditations.userId, userId), eq(meditations.completed, true), eq(meditations.counted, true), sql`${meditations.sessionId} is not null`))
+      .where(and(eq(meditations.userId, userId), eq(meditations.counted, true), sql`${meditations.sessionId} is not null`))
       .groupBy(meditations.sessionId);
     return { items: rows.map((r) => ({ sessionId: r.sessionId!, count: r.n, lastAt: new Date(r.last).toISOString() })) };
   }

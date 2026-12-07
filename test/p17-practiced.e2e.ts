@@ -51,10 +51,19 @@ describe('P17 practiced meditations', () => {
     expect(new Date(items[0]!.lastAt).getTime()).toBeGreaterThan(Date.now() - 3_600_000);
   });
 
-  it('ignores unfinished, too-short and session-less sits, and other people’s sits', async () => {
+  it('a sit stopped early still counts once it is long enough (3 min), not before', async () => {
+    const g = await guest(app);
+    const s = await sessionOf('free', 0), s2 = await sessionOf('free', 1);
+    await h().post('/v1/meditations', sit(s.id, { completed: false }, 272), { token: g.accessToken }); // left after 4½ min
+    await h().post('/v1/meditations', sit(s2.id, { completed: false }, 25), { token: g.accessToken }); // left after 25 s
+    const mine = await h().get('/v1/meditations/practiced', { token: g.accessToken });
+    expect(mine.body.data.items.map((i: { sessionId: string }) => i.sessionId)).toEqual([s.id]);
+  });
+
+  it('ignores too-short and session-less sits, and other people’s sits', async () => {
     const g = await guest(app), other = await guest(app);
     const s = await sessionOf('free', 0), s2 = await sessionOf('free', 1);
-    await h().post('/v1/meditations', sit(s.id, { completed: false }), { token: g.accessToken }); // stopped early
+    await h().post('/v1/meditations', sit(s.id, { completed: false }, 30), { token: g.accessToken }); // stopped early, too short
     await h().post('/v1/meditations', sit(s2.id, {}, 60), { token: g.accessToken }); // too short to count
     await h().post('/v1/meditations', sit(undefined), { token: g.accessToken }); // no session (e.g. silence room)
     await h().post('/v1/meditations', sit(s.id), { token: other.accessToken });
@@ -82,8 +91,8 @@ describe('P17 practiced meditations', () => {
 
     // replay of the same client id (offline retry) is not a new practice
     expect((await h().post('/v1/meditations', body, { token: g.accessToken })).status).toBe(200);
-    // unfinished and too-short sits are not practiced
-    await h().post('/v1/meditations', sit(free.id, { completed: false }), { token: g.accessToken });
+    // too-short sits (finished or not) are not practiced
+    await h().post('/v1/meditations', sit(free.id, { completed: false }, 30), { token: g.accessToken });
     await h().post('/v1/meditations', sit(free.id, {}, 30), { token: g.accessToken });
     await sleep(300);
     expect(phone.of('practiced:changed')).toHaveLength(1);
