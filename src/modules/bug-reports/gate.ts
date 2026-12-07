@@ -1,0 +1,34 @@
+import type { Repo } from './github.client';
+
+/** Paths a fix may never change without a human (spec §6.4). `dir/**` = everything under dir. */
+export const PROTECTED: Record<Repo, string[]> = {
+  backend: [
+    'src/db/schema.ts', 'drizzle/**', 'src/modules/auth/**', 'src/modules/admin-auth/**', 'src/modules/subscriptions/**', 'src/modules/entitlements/**',
+    'src/modules/beta/**', 'src/modules/users-admin/**', 'src/modules/bug-reports/**', 'src/common/auth.ts', 'src/config/**', 'deploy/**', '.github/**',
+    'ops/**', 'package.json', 'package-lock.json', 'openapi/**', 'src/realtime/socket-events.ts',
+  ],
+  cms: ['.github/**', 'deploy/**', 'package.json', 'pnpm-lock.yaml', 'src/lib/rbac.ts', 'openapi/**', 'src/lib/socket-events.ts', 'src/lib/api-types.ts'],
+  app: ['.github/**', 'pubspec.yaml', 'pubspec.lock', 'android/**', 'ios/**', 'lib/core/realtime/socket_events.dart'],
+};
+const TEST_FILE = /(\.e2e\.ts|\.test\.tsx?|\.spec\.tsx?|_test\.dart)$/;
+export const MAX_LINES = 300, MAX_FILES = 10;
+
+const hit = (pattern: string, file: string) => (pattern.endsWith('/**') ? file.startsWith(pattern.slice(0, -2)) : file === pattern);
+
+export interface GatePr { repo: Repo; files: { filename: string; additions: number; deletions: number }[] }
+
+/** Whether a fix may merge without a human. Every failed rule is listed, in words the operator reads in the CMS. */
+export function gate(prs: GatePr[], agentDone: boolean): { ok: boolean; reasons: string[]; protectedHits: string[] } {
+  const reasons: string[] = [];
+  const protectedHits = prs.flatMap((p) => p.files.filter((f) => PROTECTED[p.repo].some((g) => hit(g, f.filename))).map((f) => `${p.repo}/${f.filename}`));
+  if (!agentDone) reasons.push('The fix did not finish');
+  if (!prs.length) reasons.push('No pull request');
+  for (const p of prs) {
+    const lines = p.files.reduce((s, f) => s + f.additions + f.deletions, 0);
+    if (lines > MAX_LINES) reasons.push(`${p.repo}: ${lines} changed lines (max ${MAX_LINES})`);
+    if (p.files.length > MAX_FILES) reasons.push(`${p.repo}: ${p.files.length} files (max ${MAX_FILES})`);
+  }
+  if (prs.length && !prs.some((p) => p.files.some((f) => TEST_FILE.test(f.filename)))) reasons.push('No test was added or changed');
+  if (protectedHits.length) reasons.push(`Touches protected paths: ${protectedHits.join(', ')}`);
+  return { ok: !reasons.length, reasons, protectedHits };
+}

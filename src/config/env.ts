@@ -29,6 +29,21 @@ const schema = z.object({
   FIREBASE_PROJECT_ID: z.string().default('wehum-a7fc5'),
   MAIL_FROM: z.string().default('WeHum <hello@wehum.app>'),
   SMTP_URL: z.string().default(''),
+  /** In-app feedback alerts (bug-reporting spec §3.4): their own SMTP (e.g. a Gmail app password), so app emails are unaffected. */
+  ALERT_SMTP_URL: z.string().default(''),
+  /** Sender for alerts; Gmail needs the account's own address. Empty = MAIL_FROM. */
+  ALERT_MAIL_FROM: z.string().default(''),
+  /** Comma list: who gets bug alerts. */
+  BUG_ALERT_EMAILS: z.string().default(''),
+  /** Comma list of CMS admin emails that see the fix tools. Lives here so no CMS user can grant it to themselves. */
+  BUGFIX_OPERATOR_EMAILS: z.string().default(''),
+  /** GitHub (fix pipeline): fine-grained token for the three repos, owner, repo names, webhook secret, and the token the Action uses to call us. */
+  GITHUB_TOKEN: z.string().default(''),
+  GITHUB_OWNER: z.string().default(''),
+  GITHUB_REPOS: z.string().default('{"backend":"WeHum-Backend","cms":"WeHum-CMS","app":"WeHum-App"}'),
+  GITHUB_API_URL: z.string().default('https://api.github.com'),
+  GITHUB_WEBHOOK_SECRET: z.string().default(''),
+  BUGFIX_AGENT_TOKEN: z.string().default(''),
   /** Newsletter list (Mailchimp): the key looks like `xxxxxxxx-us21`; the list and options are set in the CMS. */
   MAILCHIMP_API_KEY: z.string().default(''),
   MAILCHIMP_BASE_URL: z.string().default(''),

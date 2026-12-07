@@ -46,6 +46,8 @@ export interface LiveClientToServer {
 
 export interface LiveServerToClient {
   'live:agg': (p: LiveAgg) => void;
+  /** The status of one of this user's feedback reports changed (room user:{id}). */
+  'bugreport:changed': (p: { id: string; status: string }) => void;
   'session:live': (p: { sessionId: string; people: number; countries: number }) => void;
   'silence:live': (p: SilenceLive) => void;
   'motd:stats': (p: { date: string; practicedToday: number }) => void;
@@ -73,7 +75,7 @@ export interface LiveServerToClient {
 
 // ── /admin (CMS)
 export type EntityType = 'session' | 'media' | 'theme' | 'teacher' | 'program' | 'motd' | 'dailyMessage' | 'soundBlock' | 'sos'
-  | 'config' | 'notification' | 'challenge' | 'admin' | 'user' | 'dedication' | 'breathPattern' | 'gratitude' | 'betaBatch';
+  | 'config' | 'notification' | 'challenge' | 'admin' | 'user' | 'dedication' | 'breathPattern' | 'gratitude' | 'betaBatch' | 'bugReport';
 
 export interface AdminClientToServer {
   subscribe: (p: { channels: string[] }, ack: (r: Ack<{ joined: string[] }>) => void) => void;
@@ -94,6 +96,10 @@ export interface AdminServerToClient {
   'subs:event': (p: { event: unknown }) => void;
   'config:changed': (p: { key: string; version: number }) => void;
   'users:new': (p: { count: number }) => void;
+  /** A tester sent a problem report or feature suggestion (rooms role:owner/admin/editor). */
+  'bugreport:new': (p: { id: string; code: string; type: string; severity: string | null }) => void;
+  /** A report's status changed (plain status; the operator refetches the fix details). */
+  'bugreport:changed': (p: { id: string; status: string }) => void;
   /** A user opened or closed the app (room `users`). `lastActiveAt` comes with "offline". */
   'users:presence': (p: { id: string; online: boolean; at: number; lastActiveAt?: string }) => void;
   'job:progress': (p: { id: string; type: string; status: string; progress: number; error?: string; result?: unknown }) => void;

@@ -78,18 +78,23 @@ export class S3Service {
 
   async remove(key: string) { await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })).catch(() => null); }
 
+  /** A one-off upload URL for the app (bug-report images). The content type is part of the signature. */
+  presignPut(key: string, contentType: string, ttlSec = 900) {
+    return getSignedUrl(this.signer, new PutObjectCommand({ Bucket: this.bucket, Key: key, ContentType: contentType }), { expiresIn: ttlSec });
+  }
+
   /** A link that works for `ttlSec` (user data exports). */
   presignGet(key: string, ttlSec = 86_400) {
     return getSignedUrl(this.signer, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: ttlSec });
   }
 
-  /** Every key under a prefix (a user's exports). */
-  async listKeys(prefix: string): Promise<string[]> {
+  /** Every key under a prefix (a user's exports); with `olderThan`, only objects last written before it. */
+  async listKeys(prefix: string, olderThan?: Date): Promise<string[]> {
     const out: string[] = [];
     let token: string | undefined;
     do {
       const r = await this.client.send(new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }));
-      out.push(...(r.Contents ?? []).map((o) => o.Key!));
+      out.push(...(r.Contents ?? []).filter((o) => !olderThan || (o.LastModified && o.LastModified < olderThan)).map((o) => o.Key!));
       token = r.IsTruncated ? r.NextContinuationToken : undefined;
     } while (token);
     return out;

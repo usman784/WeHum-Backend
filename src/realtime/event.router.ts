@@ -4,6 +4,7 @@ import { adminUsers, jobs } from '../db/schema';
 import { DRIZZLE, type DB } from '../infra/core.module';
 import { RealtimeBus, type BusEvent } from '../infra/realtime-bus';
 import { AdminGateway } from './admin.gateway';
+import { clientStatus } from '../modules/bug-reports/access';
 import { LiveGateway } from './live.gateway';
 
 const opOf = (action: string): 'create' | 'update' | 'delete' =>
@@ -89,6 +90,13 @@ export class EventRouter implements OnModuleInit {
       case 'moderation:count': admin.to('role:owner').to('role:admin').to('role:moderator').emit('moderation:count', p); break;
       case 'subs:event': admin.to('subscriptions').emit('subs:event', p); break;
       case 'users:new': admin.to('users').emit('users:new', p); break;
+      case 'bugreport:new': admin.to('role:owner').to('role:admin').to('role:editor').emit('bugreport:new', p); break;
+      case 'bugreport:changed': {
+        const status = clientStatus(String(p.status));
+        live.to(`user:${p.userId}`).emit('bugreport:changed', { id: p.id, status });
+        admin.to('role:owner').to('role:admin').to('role:editor').emit('bugreport:changed', { id: p.id, status }); // operators refetch for the details
+        break;
+      }
       case 'users:presence': admin.to('users').emit('users:presence', p); break;
       case 'notification:stats': admin.to('entities').emit('notification:stats', p); break;
       default: this.log.debug(`no route for ${topic}`);

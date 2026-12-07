@@ -30,6 +30,11 @@ export const CONFIG_SCHEMAS = {
   }).strict(),
   branding: z.object({ appName: z.string().trim().min(1).max(30), tagline: z.string().trim().max(80), logoMediaId: z.string().uuid().nullable() }).strict(),
   push: z.object({ maxPerDay: z.number().int().min(1).max(10) }).strict(),
+  /** In-app feedback: which app builds (flavors) and which users see it. */
+  bugReport: z.object({
+    enabled: flag, environments: z.array(z.enum(['prod', 'staging', 'dev'])).max(3).transform((a) => [...new Set(a)]),
+    audience: z.enum(['testers', 'all']), button: flag, suggestions: flag, maxImages: z.number().int().min(0).max(5),
+  }).strict(),
   newsletter: z.object({ enabled: flag, listId: z.string().trim().max(40), doubleOptIn: flag, tags: z.array(z.string().trim().min(1).max(40)).max(10) }).strict(),
   today: z.object({
     emptyRoomThreshold: z.number().int().min(0).max(1000), freeHomePick: z.enum(['random', 'newest']), showDailyMessage: flag,
@@ -115,7 +120,7 @@ export class ConfigAdminService {
   }
 }
 
-const ConfigKeys = new Zod(z.enum(['main', 'legal', 'moderation', 'today', 'group', 'sos', 'silence', 'crisis', 'sitTimes', 'downloads', 'branding', 'push', 'newsletter']));
+const ConfigKeys = new Zod(z.enum(['main', 'legal', 'moderation', 'today', 'group', 'sos', 'silence', 'crisis', 'sitTimes', 'downloads', 'branding', 'push', 'newsletter', 'bugReport']));
 
 @ApiTags('Admin Settings')
 @ApiBearerAuth()

@@ -18,8 +18,8 @@ export class TodayController {
   constructor(private readonly today: TodayService, private readonly group: GroupService) {}
 
   @SkipVersionGate() @Get('bootstrap')
-  async bootstrap(@CurrentUser() u: AppUser, @Headers('x-app-version') version: string | undefined, @Headers('x-platform') platform: string | undefined, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply) {
-    const { etag, body } = await this.today.bootstrap(u, { version, platform });
+  async bootstrap(@CurrentUser() u: AppUser, @Headers('x-app-version') version: string | undefined, @Headers('x-platform') platform: string | undefined, @Headers('x-app-flavor') flavor: string | undefined, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply) {
+    const { etag, body } = await this.today.bootstrap(u, { version, platform, flavor });
     if (notModified(req, res, etag, PRIVATE)) return;
     return body;
   }

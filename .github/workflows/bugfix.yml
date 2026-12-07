@@ -1,0 +1,98 @@
+name: Bug fix (agent)
+
+# Started by the API (repository_dispatch "bugfix") when a tester's report needs a fix (bug-reporting spec §6).
+# Claude Code works in a throw-away VM with the three repos checked out side by side; it cannot push. The script step
+# after it commits, pushes a branch and opens one PR per changed repo, then reports back to the API.
+#
+# Secrets: CLAUDE_CODE_OAUTH_TOKEN (claude setup-token), GH_BOT_TOKEN (fine-grained PAT: the three repos, contents +
+#          pull requests RW), BUGFIX_AGENT_TOKEN (same value as the server .env).
+# Vars:    WEHUM_API_URL (https://api.wehum.app), BUGFIX_MODEL, BUGFIX_GIT_NAME, BUGFIX_GIT_EMAIL, CMS_REPO, APP_REPO.
+on:
+  repository_dispatch:
+    types: [bugfix]
+
+concurrency:
+  group: bugfix-${{ github.event.client_payload.reportId }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      API: ${{ vars.WEHUM_API_URL }}
+      RUN_ID: ${{ github.event.client_payload.runId }}
+      CODE: ${{ github.event.client_payload.code }}
+      AGENT_TOKEN: ${{ secrets.BUGFIX_AGENT_TOKEN }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CMS_REPO: ${{ vars.CMS_REPO || format('{0}/WeHum-CMS', github.repository_owner) }}
+      APP_REPO: ${{ vars.APP_REPO || format('{0}/WeHum-App', github.repository_owner) }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: wehum, POSTGRES_PASSWORD: wehum, POSTGRES_DB: wehum_test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U wehum" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+      minio:
+        image: bitnamilegacy/minio:latest
+        env: { MINIO_ROOT_USER: minio, MINIO_ROOT_PASSWORD: minio12345, MINIO_DEFAULT_BUCKETS: wehum-test }
+        ports: ["9000:9000"]
+    steps:
+      - name: Report "running"
+        run: |
+          curl -fsS -X POST -H "Authorization: Bearer $AGENT_TOKEN" -H 'content-type: application/json' \
+            "$API/agent/bug-fix-runs/$RUN_ID" -d "{\"state\":\"running\",\"runUrl\":\"$RUN_URL\"}"
+
+      - uses: actions/checkout@v4
+        with: { path: backend, token: "${{ secrets.GH_BOT_TOKEN }}" }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.CMS_REPO }}", path: cms, token: "${{ secrets.GH_BOT_TOKEN }}" }
+      - uses: actions/checkout@v4
+        with: { repository: "${{ env.APP_REPO }}", path: app, token: "${{ secrets.GH_BOT_TOKEN }}" }
+
+      - name: Workspace guide for the agent
+        run: cp backend/ops/agent/CLAUDE.md ./CLAUDE.md
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: pnpm/action-setup@v4
+        with: { version: 9 }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Install dependencies
+        run: |
+          (cd backend && npm ci && cp .env.example .env && npm run keys)
+          (cd cms && pnpm install --frozen-lockfile)
+          (cd app && flutter pub get)
+
+      - name: Fetch the ticket
+        run: |
+          mkdir -p ticket
+          curl -fsS -H "Authorization: Bearer $AGENT_TOKEN" "$API/agent/bug-fix-runs/$RUN_ID" | jq '.data' > ticket/ticket.json
+          jq -r '.images[] | "\(.name) \(.url)"' ticket/ticket.json | while read -r name url; do curl -fsS -o "ticket/$name" "$url"; done
+          ls -la ticket
+
+      - name: Fix (Claude Code)
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: Follow the instructions in backend/ops/agent/bugfix-prompt.md. The ticket is ticket/ticket.json and its images are in ticket/.
+          claude_args: >-
+            --model ${{ vars.BUGFIX_MODEL || 'claude-opus-5-5' }} --max-turns 80
+            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(npm *),Bash(npx vitest *),Bash(npx tsc *),Bash(pnpm *),Bash(flutter *),Bash(dart *),Bash(git diff*),Bash(git status*),Bash(ls *),Bash(cat *)"
+
+      - name: Open pull requests and report back
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_BOT_TOKEN }}
+          GIT_NAME: ${{ vars.BUGFIX_GIT_NAME }}
+          GIT_EMAIL: ${{ vars.BUGFIX_GIT_EMAIL }}
+          BACKEND_REPO: ${{ github.repository }}
+        run: bash backend/ops/agent/open-prs.sh

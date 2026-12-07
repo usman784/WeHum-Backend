@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import 'reflect-metadata';
 import compress from '@fastify/compress';
 import cookie from '@fastify/cookie';
@@ -29,7 +30,19 @@ export async function createApp(opts: { logger?: boolean } = {}) {
   });
   const app = await NestFactory.create<NestFastifyApplication>(AppModule.forRole('api'), adapter, { logger: opts.logger === false ? false : ['error', 'warn', 'log'] });
   // the profile photo is the one JSON body bigger than the 100 KB default (routes are added at init, after this hook)
-  app.getHttpAdapter().getInstance().addHook('onRoute', (r) => { if (r.url === '/v1/me/avatar' && r.method === 'PUT') r.bodyLimit = AVATAR_BODY_LIMIT; });
+  app.getHttpAdapter().getInstance().addHook('onRoute', (r) => {
+    if (r.url === '/v1/me/avatar' && r.method === 'PUT') r.bodyLimit = AVATAR_BODY_LIMIT;
+    if (r.url === '/webhooks/github') r.bodyLimit = 5 * 1024 * 1024; // GitHub sends large payloads
+  });
+  // GitHub signs the exact bytes: keep them for the HMAC check before the JSON parser runs
+  app.getHttpAdapter().getInstance().addHook('preParsing', async (req, _reply, payload) => {
+    if (req.url !== '/webhooks/github') return payload;
+    const chunks: Buffer[] = [];
+    for await (const c of payload) chunks.push(c as Buffer);
+    const raw = Buffer.concat(chunks);
+    (req as typeof req & { rawBody?: Buffer }).rawBody = raw;
+    return Readable.from([raw]);
+  });
 
   await app.register(helmet, { contentSecurityPolicy: false });
   await app.register(compress, { encodings: ['br', 'gzip'], threshold: 1024 });

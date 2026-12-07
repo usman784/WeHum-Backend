@@ -9,6 +9,10 @@ export const CONFIG_DEFAULTS: Record<string, unknown> = {
   },
   branding: { appName: 'WeHum', tagline: 'Meditate together', logoMediaId: null },
   push: { maxPerDay: 2 },
+  /** In-app feedback. On for prod builds while the app is not live; at public launch set environments to ['staging', 'dev']. */
+  /** Fix pipeline (operator only, never in GET /admin/config). Auto-merge starts off: every fix waits for Approve & ship. */
+  bugFix: { aiAutoFix: true, autoFixTypes: ['bug', 'crash', 'ui'], autoFixSeverities: ['critical', 'high'], autoMerge: false, dailyRunCap: 10 },
+  bugReport: { enabled: true, environments: ['prod'], audience: 'testers', button: true, suggestions: true, maxImages: 5 },
   newsletter: { enabled: false, listId: '', doubleOptIn: true, tags: ['wehum-app'] },
   today: { emptyRoomThreshold: 10, freeHomePick: 'random', showDailyMessage: false, sections: { progress: true, liveCounter: true, worldMap: true } },
   group: {

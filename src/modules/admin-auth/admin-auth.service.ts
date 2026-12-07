@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { isOperatorAdmin } from '../bug-reports/access';
 import argon2 from 'argon2';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
@@ -23,6 +24,7 @@ const RESET_TTL_MIN = 30, INVITE_TTL_DAYS = 7;
 
 export const adminView = (a: Pick<Admin, 'id' | 'email' | 'name' | 'role' | 'mfaEnabled'>) => ({
   id: a.id, email: a.email, name: a.name, role: a.role, mfaEnabled: a.mfaEnabled, permissions: permissionsFor(a.role),
+  ...(isOperatorAdmin(a) && { operator: true as const }), // only the operator gets the field at all (bug-reporting spec §3.5)
 });
 
 @Injectable()

@@ -27,3 +27,11 @@ process.env.REVENUECAT_API_KEY_V2 = 'rc-test-key';
 process.env.REVENUECAT_PROJECT_ID = 'proj-test';
 // Beta testers: generated logins are aliases on this reserved fixture domain (never a real inbox).
 process.env.BETA_TEST_EMAIL_DOMAIN = 'testers.wehum.test';
+// In-app feedback fix pipeline: a fake GitHub (test/p20) and the alert/operator lists.
+process.env.GITHUB_TOKEN = 'gh-test-token';
+process.env.GITHUB_OWNER = 'wehum-test';
+process.env.GITHUB_API_URL = 'http://127.0.0.1:3997';
+process.env.GITHUB_WEBHOOK_SECRET = 'gh-hook-secret';
+process.env.BUGFIX_AGENT_TOKEN = 'agent-test-token';
+process.env.BUG_ALERT_EMAILS = 'alerts@wehum.test';
+process.env.BUGFIX_OPERATOR_EMAILS = 'operator@wehum.test';

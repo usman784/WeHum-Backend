@@ -101,6 +101,7 @@ export class UserDataService {
       await this.progress(jobId, { progress: 35 });
       const keys = await this.s3.listKeys(`exports/${userId}/`);
       for (const k of keys) await this.s3.remove(k);
+      for (const k of await this.s3.listKeys(`bug-reports/u/${userId}/`)) await this.s3.remove(k); // feedback screenshots (rows go with the user)
       await this.progress(jobId, { progress: 55 });
       const removed = await this.db.execute<{ id: string; session_id: string }>(sql`SELECT id, session_id FROM dedications WHERE user_id = ${userId} AND status = 'visible'`);
       const removedPosts = await this.db.execute<{ id: string; kind: string }>(sql`SELECT id, kind::text FROM gratitude_posts WHERE user_id = ${userId} AND status = 'visible'`);

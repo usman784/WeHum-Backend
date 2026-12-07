@@ -39,6 +39,11 @@ export const sendMode = pgEnum('send_mode', ['now', 'user_reminder_time', 'sched
 export const emailTokenPurpose = pgEnum('email_token_purpose', ['verify', 'magic_link', 'password_reset', 'admin_invite', 'admin_reset']);
 export const mediaStatus = pgEnum('media_status', ['uploading', 'processing', 'ready', 'failed']);
 export const challengeCounts = pgEnum('challenge_counts', ['any', 'sleep', 'group']);
+/** In-app feedback (bug-reporting spec §3.1). 'feature' = a feature suggestion: no severity, never fixed automatically. */
+export const bugType = pgEnum('bug_type', ['crash', 'bug', 'ui', 'audio', 'subscription', 'content', 'other', 'feature']);
+export const bugSeverity = pgEnum('bug_severity', ['critical', 'high', 'medium', 'low']);
+export const fixState = pgEnum('fix_state', ['queued', 'running', 'pr_open', 'needs_approval', 'merging', 'merged', 'deployed', 'failed', 'needs_human', 'rejected', 'reverted']);
+export const bugStatus = pgEnum('bug_status', ['new', 'planned', 'fixing', 'needs_approval', 'fixed_pending_release', 'deployed', 'resolved', 'rejected', 'duplicate']);
 
 // ───────────── Users & auth ─────────────
 export const users = pgTable('users', {
@@ -838,6 +843,62 @@ export const betaGrants = pgTable('beta_grants', {
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (t) => [index('beta_grants_expiry_idx').on(t.expiresAt)]);
+
+// ───────────── In-app feedback ─────────────
+/** A tester's problem report or feature suggestion. Shown as BR-0001 (problems) or FR-0001 (features) from `code`. */
+export const bugReports = pgTable('bug_reports', {
+  id: uuid('id').primaryKey(),
+  code: bigserial('code', { mode: 'number' }).notNull().unique(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  type: bugType('type').notNull(),
+  severity: bugSeverity('severity'),
+  title: varchar('title', { length: 120 }),
+  description: text('description').notNull(),
+  screen: varchar('screen', { length: 120 }),
+  /** The app flavor that sent it (prod | staging | dev), from X-App-Flavor. */
+  flavor: varchar('flavor', { length: 10 }).notNull(),
+  /** Device and app details the app attaches (version, device, OS, network, logs…). */
+  context: jsonb('context').notNull().default({}),
+  status: bugStatus('status').notNull().default('new'),
+  duplicateOf: uuid('duplicate_of'),
+  adminNote: text('admin_note'),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+  resolvedAt: ts('resolved_at'),
+}, (t) => [index('bug_reports_status_idx').on(t.status, t.createdAt), index('bug_reports_user_idx').on(t.userId, t.createdAt)]);
+
+export const bugReportImages = pgTable('bug_report_images', {
+  id: uuid('id').primaryKey(),
+  reportId: uuid('report_id').notNull().references(() => bugReports.id, { onDelete: 'cascade' }),
+  key: text('key').notNull(),
+  position: smallint('position').notNull(),
+  /** True for the screenshot the app took itself. */
+  auto: boolean('auto').notNull().default(false),
+}, (t) => [index('bug_report_images_report_idx').on(t.reportId, t.position)]);
+
+/**
+ * One automated fix attempt for a report (operator only, never shown to client admins). `prs` holds one entry per repo
+ * the fix touched: {repo, number, url, headSha, ci, additions, deletions, files, merged, mergedAt, deployed, revertUrl}.
+ */
+export const bugFixRuns = pgTable('bug_fix_runs', {
+  id: uuid('id').primaryKey(),
+  reportId: uuid('report_id').notNull().references(() => bugReports.id, { onDelete: 'cascade' }),
+  trigger: varchar('trigger', { length: 10 }).notNull(), // auto | admin
+  state: fixState('state').notNull().default('queued'),
+  hint: text('hint'),
+  approvedBy: uuid('approved_by'),
+  runUrl: text('run_url'),
+  prs: jsonb('prs').notNull().default([]),
+  summary: text('summary'),
+  /** Why it needs approval, or why it failed. */
+  reason: text('reason'),
+  /** Safety-gate result: { ok, reasons[] }. */
+  gate: jsonb('gate'),
+  releaseTarget: jsonb('release_target').notNull().default([]),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+  finishedAt: ts('finished_at'),
+}, (t) => [index('bug_fix_runs_report_idx').on(t.reportId, t.createdAt), index('bug_fix_runs_state_idx').on(t.state)]);
 
 /** Deletion progress per account; survives the user row so a failed cleanup can resume from its step. */
 export const betaDeletions = pgTable('beta_deletions', {

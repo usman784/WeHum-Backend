@@ -13,6 +13,7 @@ import { DRIZZLE, type DB } from '../../infra/core.module';
 import { K, REDIS } from '../../infra/redis';
 import { AuthService } from '../auth/auth.service';
 import { CatalogService, sessionVisible } from '../catalog/catalog.service';
+import { bugReportAccess, flavorOf } from '../bug-reports/access';
 import { ConfigService, type GroupConfig, type MainConfig, type SitTimesConfig, type TodayConfig } from '../config/config.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { LiveService } from '../live/live.service';
@@ -45,13 +46,14 @@ export class TodayService {
    * One call on launch (spec §5.4). It is exempt from the version gate: an old app gets `updateRequired: true`
    * (and `maintenance: true`) in the payload instead of an error, so it can show the right screen.
    */
-  async bootstrap(user: AppUser, headers: { version?: string; platform?: string }) {
-    const [me, main, today, group, sos, legal, founding, catalogVersion, sitTimes, downloads, branding] = await Promise.all([
+  async bootstrap(user: AppUser, headers: { version?: string; platform?: string; flavor?: string }) {
+    const [me, main, today, group, sos, legal, founding, catalogVersion, sitTimes, downloads, branding, feedback] = await Promise.all([
       this.auth.me(user.id),
       this.config.get<MainConfig>('main'), this.config.get<TodayConfig>('today'), this.config.get<GroupConfig>('group'),
       this.config.get<Record<string, unknown> & { title: string; help: unknown }>('sos'), this.config.get('legal'),
       this.founding(), this.catalog.version(),
       this.config.get<SitTimesConfig>('sitTimes'), this.config.get<{ quotaMb: number }>('downloads'), this.config.branding(),
+      bugReportAccess(this.db, this.config, user.id, flavorOf(headers.flavor)),
     ]);
     const min = headers.platform === 'ios' || headers.platform === 'android' ? main.value.minVersion[headers.platform] : undefined;
     const plat = headers.platform === 'ios' || headers.platform === 'android' ? headers.platform : undefined;
@@ -78,6 +80,7 @@ export class TodayService {
       sitTimes: sitTimes.value.blocks, downloads: { quotaMb: downloads.value.quotaMb },
       sos: { title: sos.value.title, help: sos.value.help },
       socket: { url: env.PUBLIC_API_URL.replace(/^http/, 'ws'), namespace: '/live' },
+      bugReport: { eligible: feedback.eligible, button: feedback.cfg.button, suggestions: feedback.cfg.suggestions, maxImages: feedback.cfg.maxImages },
     };
     return { etag: sha(body), body: { serverTime: Date.now(), ...body } };
   }
