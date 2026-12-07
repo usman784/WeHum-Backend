@@ -170,7 +170,9 @@ export class BugReportsService {
     if (f.status) where.push(!operator && COVERS[f.status] ? inArray(bugReports.status, COVERS[f.status]!) : eq(bugReports.status, f.status as Row['status']));
     if (f.type) where.push(eq(bugReports.type, f.type as Row['type']));
     if (f.severity) where.push(eq(bugReports.severity, f.severity as NonNullable<Row['severity']>));
-    if (f.q) { const like = `%${f.q.replace(/[%_\\]/g, '\\$&')}%`; where.push(or(ilike(bugReports.description, like), ilike(bugReports.title, like), ilike(users.username, like))!); }
+    const code = f.q?.match(/^(?:BR|FR)-?0*(\d+)$/i);
+    if (code) where.push(eq(bugReports.code, Number(code[1])));
+    else if (f.q) { const like = `%${f.q.replace(/[%_\\]/g, '\\$&')}%`; where.push(or(ilike(bugReports.description, like), ilike(bugReports.title, like), ilike(users.username, like))!); }
     const c = decodeCursor(f.cursor);
     if (c) where.push(lt(bugReports.code, Number(c.k)));
     const rows = await this.db.select({ r: bugReports, username: users.username }).from(bugReports).innerJoin(users, eq(users.id, bugReports.userId))

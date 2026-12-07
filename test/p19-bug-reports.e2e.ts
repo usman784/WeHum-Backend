@@ -145,6 +145,7 @@ describe('P19 in-app feedback', () => {
     expect(list.body.data.items.find((i: { id: string }) => i.id === bug.id)).toMatchObject({ code: bug.code, flavor: 'prod', appVersion: '1.0.2', user: { id: t.me.id } });
     expect(list.body.data.items.some((i: { id: string }) => i.id === fr.id)).toBe(false);
     expect((await h().get('/v1/admin/bug-reports?kind=feature', { token: editor })).body.data.items.map((i: { id: string }) => i.id)).toContain(fr.id);
+    expect((await h().get(`/v1/admin/bug-reports?q=${bug.code}`, { token: editor })).body.data.items.map((i: { id: string }) => i.id)).toEqual([bug.id]); // search by code
     expect((await h().get('/v1/admin/bug-reports/counts', { token: editor })).body.data).toMatchObject({ newProblems: expect.any(Number), newFeatures: expect.any(Number) });
     expect((await h().get(`/v1/admin/bug-reports/${bug.id}`, { token: editor })).body.data).toMatchObject({ context: { appVersion: '1.0.2' }, user: { isTestAccount: true } });
 
