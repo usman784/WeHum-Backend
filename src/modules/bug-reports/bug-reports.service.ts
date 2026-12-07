@@ -102,8 +102,8 @@ export class BugReportsService {
   async create(userId: string, flavor: Flavor, b: CreateInput) {
     const cfg = await this.gate(userId, flavor, b.type);
     // the offline queue may send the same report twice: same text within 10 minutes returns the first one
-    const [dup] = await this.db.select().from(bugReports)
-      .where(and(eq(bugReports.userId, userId), eq(bugReports.type, b.type), eq(bugReports.description, b.description), sql`${bugReports.createdAt} > now() - interval '10 minutes'`)).limit(1);
+    const sameText = and(eq(bugReports.userId, userId), eq(bugReports.type, b.type), eq(bugReports.description, b.description), sql`${bugReports.createdAt} > now() - interval '10 minutes'`);
+    const [dup] = await this.db.select({ id: bugReports.id }).from(bugReports).where(sameText).limit(1);
     if (dup) return this.mine(userId, dup.id);
 
     const keys = b.images.map((i) => i.key);
@@ -114,6 +114,10 @@ export class BugReportsService {
 
     const id = uuid();
     const row = await this.db.transaction(async (tx) => {
+      // two retries arriving together: the second waits here and finds the first
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`bugreport:${userId}`}))`);
+      const [again] = await tx.select().from(bugReports).where(sameText).limit(1);
+      if (again) return again;
       const [r] = await tx.insert(bugReports).values({
         id, userId, type: b.type, severity: b.type === 'feature' ? null : b.severity!, title: b.title ?? null,
         description: b.description, screen: b.screen ?? null, flavor, context: b.context,
@@ -121,6 +125,7 @@ export class BugReportsService {
       if (b.images.length) await tx.insert(bugReportImages).values(b.images.map((i, n) => ({ id: uuid(), reportId: id, key: i.key, position: n, auto: i.auto })));
       return r!;
     });
+    if (row.id !== id) return this.mine(userId, row.id);
     this.emit('bugreport:new', { id, code: codeOf(row), type: row.type, severity: row.severity });
     void this.fix.onNewReport(id);
     return this.mine(userId, id);
@@ -157,7 +162,10 @@ export class BugReportsService {
     for (const i of old) await this.s3.remove(i.key);
     if (old.length) await this.db.delete(bugReportImages).where(inArray(bugReportImages.id, old.map((i) => i.id)));
     const uploads = await this.s3.listKeys('bug-reports/u/', new Date(Date.now() - 86_400_000));
-    const used = new Set(uploads.length ? (await this.db.select({ key: bugReportImages.key }).from(bugReportImages).where(inArray(bugReportImages.key, uploads))).map((r) => r.key) : []);
+    const used = new Set<string>();
+    for (let i = 0; i < uploads.length; i += 1000) { // Postgres takes at most 65535 parameters per statement
+      for (const r of await this.db.select({ key: bugReportImages.key }).from(bugReportImages).where(inArray(bugReportImages.key, uploads.slice(i, i + 1000)))) used.add(r.key);
+    }
     const orphans = uploads.filter((k) => !used.has(k));
     for (const k of orphans) await this.s3.remove(k);
     return { imagesExpired: old.length, orphansRemoved: orphans.length };
@@ -167,7 +175,8 @@ export class BugReportsService {
   async list(f: AdminFilter, operator = false) {
     const where: SQL[] = [];
     if (f.kind) where.push(f.kind === 'feature' ? eq(bugReports.type, 'feature') : ne(bugReports.type, 'feature'));
-    if (f.status) where.push(!operator && COVERS[f.status] ? inArray(bugReports.status, COVERS[f.status]!) : eq(bugReports.status, f.status as Row['status']));
+    if (f.status && !operator && ['needs_approval', 'deployed'].includes(f.status)) where.push(sql`false`); // pipeline states are the operator's
+    else if (f.status) where.push(!operator && COVERS[f.status] ? inArray(bugReports.status, COVERS[f.status]!) : eq(bugReports.status, f.status as Row['status']));
     if (f.type) where.push(eq(bugReports.type, f.type as Row['type']));
     if (f.severity) where.push(eq(bugReports.severity, f.severity as NonNullable<Row['severity']>));
     const code = f.q?.match(/^(?:BR|FR)-?0*(\d+)$/i);

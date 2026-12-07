@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
 import { v7 as uuid } from 'uuid';
 import { AppError } from '../../common/errors';
@@ -50,6 +50,9 @@ export class BugFixService {
     return true;
   }
 
+  /** Gives back a slot taken for a run that never started. */
+  private async refund() { await this.redis.decr(capKey()).catch(() => null); }
+
   private emit(topic: string, payload: unknown) { void this.redis.publish('events', JSON.stringify({ topic, payload })).catch(() => null); }
 
   private async setReport(id: string, status: Report['status']) {
@@ -87,7 +90,7 @@ export class BugFixService {
       const c = await this.cfg();
       const auto = c.aiAutoFix && c.autoFixTypes.includes(r.type) && c.autoFixSeverities.includes(r.severity) && this.gh.configured && await this.takeSlot();
       if (!auto) return void await this.alert('new', r.id);
-      const run = await this.start(r, 'auto');
+      const run = await this.start(r, 'auto').catch(async (e) => { await this.refund(); throw e; });
       if (run.state !== 'failed') await this.alert('started', r.id, run);
     } catch (e) { this.log.warn(`auto start ${reportId}: ${(e as Error).message}`); }
   }
@@ -99,7 +102,7 @@ export class BugFixService {
     if (r.type === 'feature') throw new AppError('INVALID_STATE', 'Suggestions are not fixed automatically');
     if (!this.gh.configured) throw new AppError('INVALID_STATE', 'GitHub is not configured on this server');
     if (!await this.takeSlot()) throw new AppError('RATE_LIMITED', 'Today’s run limit is reached');
-    return this.start(r, 'admin', hint);
+    return this.start(r, 'admin', hint).catch(async (e) => { await this.refund(); throw e; });
   }
 
   private async start(r: Report, trigger: 'auto' | 'admin', hint?: string) {
@@ -116,12 +119,16 @@ export class BugFixService {
       await this.gh.dispatch({ reportId: r.id, runId: id, code: codeOf(r) });
       return run;
     } catch (e) {
+      await this.refund();
       return this.fail(run, `Could not start the GitHub workflow: ${(e as Error).message}`, 'failed');
     }
   }
 
   private async fail(run: Run, reason: string, state: 'failed' | 'needs_human') {
-    const out = await this.update(run.id, { state, reason: reason.slice(0, 2000), finishedAt: new Date() });
+    // only a run that is still queued/running: a sweep must not undo a run that just opened its PR
+    const [out] = await this.db.update(bugFixRuns).set({ state, reason: reason.slice(0, 2000), finishedAt: new Date() })
+      .where(and(eq(bugFixRuns.id, run.id), inArray(bugFixRuns.state, ['queued', 'running']))).returning();
+    if (!out) return (await this.db.select().from(bugFixRuns).where(eq(bugFixRuns.id, run.id)))[0]!;
     await this.setReport(run.reportId, 'new');
     await this.alert('failed', run.reportId, out);
     return out;
@@ -204,8 +211,9 @@ export class BugFixService {
     for (const p of prs) {
       if (p.merged) continue;
       try {
-        await this.gh.merge(p.repo, p.number, `fix: ${codeOf(r!)} ${(r!.title ?? r!.description.split('\n')[0]!).slice(0, 60)}`);
-        Object.assign(p, { merged: true, mergedAt: new Date().toISOString() });
+        const at = new Date().toISOString();
+        await this.gh.merge(p.repo, p.number, `fix: ${codeOf(r!)} ${(r!.title ?? r!.description.split('\n')[0]!).slice(0, 60)}`, p.headSha);
+        Object.assign(p, { merged: true, mergedAt: at });
         await this.update(run.id, { prs });
       } catch (e) {
         const out = await this.update(run.id, { state: 'needs_approval', reason: `Merging ${p.repo} #${p.number} failed: ${(e as Error).message}` });
@@ -224,8 +232,9 @@ export class BugFixService {
   }
 
   async approve(runId: string, adminId: string) {
-    const run = await this.activeRun(runId, ['needs_approval', 'pr_open']);
-    await this.update(run.id, { state: 'merging' });
+    // one approve wins: a double click or a racing webhook finds the run already merging
+    const [run] = await this.db.update(bugFixRuns).set({ state: 'merging' }).where(and(eq(bugFixRuns.id, runId), eq(bugFixRuns.state, 'needs_approval'))).returning();
+    if (!run) throw new AppError('INVALID_STATE', 'This fix is not waiting for approval');
     await this.setReport(run.reportId, 'fixing');
     return this.merge(runId, adminId);
   }
@@ -243,7 +252,10 @@ export class BugFixService {
     const run = await this.activeRun(runId, ['merged', 'deployed']);
     const [r] = await this.db.select().from(bugReports).where(eq(bugReports.id, run.reportId));
     const prs = prsOf(run);
-    for (const p of prs.filter((x) => x.merged && !x.revertUrl)) p.revertUrl = await this.gh.revert(p.nodeId, `Revert fix for ${codeOf(r!)}`);
+    for (const p of prs.filter((x) => x.merged && !x.revertUrl)) {
+      p.revertUrl = await this.gh.revert(p.nodeId, `Revert fix for ${codeOf(r!)}`);
+      await this.update(run.id, { prs }); // a later failure must not open a second revert for this PR
+    }
     const out = await this.update(run.id, { state: 'reverted', prs, finishedAt: new Date() });
     await this.setReport(run.reportId, 'new');
     return out;
@@ -275,11 +287,20 @@ export class BugFixService {
     }
   }
 
-  /** Scheduler sweep: a run stuck in queued/running for an hour is marked failed. */
+  /**
+   * Scheduler sweep: queued/running for an hour → failed; PR open without a CI result for 6 hours, or a merge
+   * interrupted for 30 minutes → waits for the operator (who can approve again or reject).
+   */
   async sweep() {
     const stuck = await this.db.select().from(bugFixRuns).where(and(inArray(bugFixRuns.state, ['queued', 'running']), lt(bugFixRuns.createdAt, sql`now() - interval '60 minutes'`)));
     for (const run of stuck) await this.fail(run, 'The run did not report back within an hour', 'failed');
-    return { failed: stuck.length };
+    const waiting = await this.db.update(bugFixRuns).set({ state: 'needs_approval', reason: sql`CASE WHEN ${bugFixRuns.state} = 'merging' THEN 'The merge was interrupted' ELSE 'CI did not finish within 6 hours' END` })
+      .where(or(
+        and(eq(bugFixRuns.state, 'pr_open'), lt(bugFixRuns.updatedAt, sql`now() - interval '6 hours'`)),
+        and(eq(bugFixRuns.state, 'merging'), lt(bugFixRuns.updatedAt, sql`now() - interval '30 minutes'`)),
+      )).returning();
+    for (const run of waiting) { await this.setReport(run.reportId, 'needs_approval'); await this.alert('approval', run.reportId, run); }
+    return { failed: stuck.length, waiting: waiting.length };
   }
 
   async runsFor(reportId: string) {

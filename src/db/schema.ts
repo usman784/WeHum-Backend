@@ -6,6 +6,7 @@
  */
 import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint, bigserial, boolean, char, check, customType, date, index, inet, integer, jsonb, numeric,
   pgEnum, pgTable, primaryKey, real, smallint, text, timestamp, uniqueIndex, uuid, varchar,
 } from 'drizzle-orm/pg-core';
@@ -860,7 +861,7 @@ export const bugReports = pgTable('bug_reports', {
   /** Device and app details the app attaches (version, device, OS, network, logs…). */
   context: jsonb('context').notNull().default({}),
   status: bugStatus('status').notNull().default('new'),
-  duplicateOf: uuid('duplicate_of'),
+  duplicateOf: uuid('duplicate_of').references((): AnyPgColumn => bugReports.id, { onDelete: 'set null' }),
   adminNote: text('admin_note'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),

@@ -171,6 +171,8 @@ describe('P20 fix pipeline (operator only)', () => {
     const ok = await h().post(`/v1/admin/bug-fix-runs/${waiting!.id}/approve`, {}, { token: operator });
     expect(ok.status).toBe(200);
     expect(ok.body.data.fix.runs[0]).toMatchObject({ state: 'merged', approvedBy: expect.any(String) });
+    expect(gh.calls.find((c) => c.method === 'PUT' && c.path.endsWith('/pulls/5/merge'))!.body).toMatchObject({ sha: 'sha-WeHum-App-5' }); // merges the commit that was checked
+    expect((await h().post(`/v1/admin/bug-fix-runs/${waiting!.id}/approve`, {}, { token: operator })).body.error.code).toBe('INVALID_STATE'); // a second click does nothing
     expect(await statusOf(r.id)).toBe('fixed_pending_release');
     expect(mails(r.code).at(-1)!.subject).toContain('app update needed');
   });
@@ -212,8 +214,14 @@ describe('P20 fix pipeline (operator only)', () => {
     const r2 = await report();
     const stuck = (await until(() => runOf(r2.id), (x) => !!x))!;
     await q(`UPDATE bug_fix_runs SET created_at = now() - interval '61 minutes' WHERE id=$1`, [stuck.id]);
-    expect(await app.get(BugFixService).sweep()).toEqual({ failed: 1 });
+    expect(await app.get(BugFixService).sweep()).toEqual({ failed: 1, waiting: 0 });
     expect((await runOf(r2.id))!.state).toBe('failed');
+
+    // a PR whose CI never reports, and an interrupted merge, wait for the operator instead of blocking the report
+    await q(`UPDATE bug_fix_runs SET state='pr_open', updated_at = now() - interval '7 hours' WHERE id=$1`, [stuck.id]);
+    expect(await app.get(BugFixService).sweep()).toEqual({ failed: 0, waiting: 1 });
+    expect(await runOf(r2.id)).toMatchObject({ state: 'needs_approval', reason: 'CI did not finish within 6 hours' });
+    expect(await statusOf(r2.id)).toBe('needs_approval');
   });
 
   it('revert opens a revert PR; the daily cap stops new runs', async () => {

@@ -13,14 +13,18 @@ export const PROTECTED: Record<Repo, string[]> = {
 const TEST_FILE = /(\.e2e\.ts|\.test\.tsx?|\.spec\.tsx?|_test\.dart)$/;
 export const MAX_LINES = 300, MAX_FILES = 10;
 
-const hit = (pattern: string, file: string) => (pattern.endsWith('/**') ? file.startsWith(pattern.slice(0, -2)) : file === pattern);
+const hit = (pattern: string, file: string) => {
+  const p = pattern.toLowerCase(), f = file.toLowerCase(); // macOS/Windows checkouts are case-insensitive
+  return p.endsWith('/**') ? f.startsWith(p.slice(0, -2)) : f === p;
+};
 
-export interface GatePr { repo: Repo; files: { filename: string; additions: number; deletions: number }[] }
+export interface GatePr { repo: Repo; files: { filename: string; previous_filename?: string; additions: number; deletions: number }[] }
 
 /** Whether a fix may merge without a human. Every failed rule is listed, in words the operator reads in the CMS. */
 export function gate(prs: GatePr[], agentDone: boolean): { ok: boolean; reasons: string[]; protectedHits: string[] } {
   const reasons: string[] = [];
-  const protectedHits = prs.flatMap((p) => p.files.filter((f) => PROTECTED[p.repo].some((g) => hit(g, f.filename))).map((f) => `${p.repo}/${f.filename}`));
+  // a rename counts for both names: moving a protected file out is a change to it
+  const protectedHits = prs.flatMap((p) => p.files.filter((f) => [f.filename, f.previous_filename].some((n) => n && PROTECTED[p.repo].some((g) => hit(g, n)))).map((f) => `${p.repo}/${f.filename}`));
   if (!agentDone) reasons.push('The fix did not finish');
   if (!prs.length) reasons.push('No pull request');
   for (const p of prs) {

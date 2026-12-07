@@ -18,4 +18,8 @@ describe('fix safety gate', () => {
     expect(gate([{ repo: 'backend', files: [f('src/modules/bug-reports/gate.ts'), f('test/a.e2e.ts')] }], true).ok).toBe(false); // the pipeline cannot change itself
   });
   it('no pull request is not ok', () => { expect(gate([], true).ok).toBe(false); });
+  it('a rename out of a protected path, or other letter case, still counts', () => {
+    expect(gate([{ repo: 'backend', files: [{ ...f('src/db/old.ts'), previous_filename: 'src/db/schema.ts' }, f('test/a.e2e.ts')] }], true).ok).toBe(false);
+    expect(gate([{ repo: 'app', files: [f('Android/app/x.kt'), f('test/a_test.dart')] }], true).ok).toBe(false);
+  });
 });

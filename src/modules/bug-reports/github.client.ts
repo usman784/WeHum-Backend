@@ -31,9 +31,10 @@ export class GitHubClient {
 
   dispatch(payload: Record<string, unknown>) { return this.call('POST', `${this.r('backend')}/dispatches`, { event_type: 'bugfix', client_payload: payload }); }
   pull(repo: Repo, n: number) { return this.call<{ html_url: string; node_id: string; head: { sha: string }; additions: number; deletions: number; changed_files: number; state: string; merged: boolean }>('GET', `${this.r(repo)}/pulls/${n}`); }
-  pullFiles(repo: Repo, n: number) { return this.call<{ filename: string; additions: number; deletions: number }[]>('GET', `${this.r(repo)}/pulls/${n}/files?per_page=100`); }
+  pullFiles(repo: Repo, n: number) { return this.call<{ filename: string; previous_filename?: string; additions: number; deletions: number }[]>('GET', `${this.r(repo)}/pulls/${n}/files?per_page=100`); }
   checkRuns(repo: Repo, sha: string) { return this.call<{ check_runs: { status: string; conclusion: string | null }[] }>('GET', `${this.r(repo)}/commits/${sha}/check-runs?per_page=100`); }
-  merge(repo: Repo, n: number, title: string) { return this.call<{ sha: string; merged: boolean }>('PUT', `${this.r(repo)}/pulls/${n}/merge`, { merge_method: 'squash', commit_title: title }); }
+  /** `sha` = the head that was checked: GitHub refuses (409) if the branch moved since. */
+  merge(repo: Repo, n: number, title: string, sha: string) { return this.call<{ sha: string; merged: boolean }>('PUT', `${this.r(repo)}/pulls/${n}/merge`, { merge_method: 'squash', commit_title: title, sha }); }
   close(repo: Repo, n: number) { return this.call('PATCH', `${this.r(repo)}/pulls/${n}`, { state: 'closed' }); }
   /** Opens a revert PR for a merged PR (GraphQL only); it is never merged automatically. */
   async revert(nodeId: string, title: string) {

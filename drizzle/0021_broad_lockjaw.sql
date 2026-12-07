@@ -1,0 +1,1 @@
+ALTER TABLE "bug_reports" ADD CONSTRAINT "bug_reports_duplicate_of_bug_reports_id_fk" FOREIGN KEY ("duplicate_of") REFERENCES "public"."bug_reports"("id") ON DELETE set null ON UPDATE no action;
