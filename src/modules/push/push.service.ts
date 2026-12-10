@@ -184,12 +184,18 @@ export class PushService {
       const isGlobal = slot.startsWith('G');
       const opted = slot.length === 10 || isGlobal ? await this.db.select({ id: users.id }).from(users).where(and(eq(users.groupWarning, true), sql`${users.deletedAt} is null`)) : [];
       const ids = [...new Set([...reminded, ...opted.map((o) => o.id)])];
-      const time = new Date(g.startsAt).toISOString().slice(11, 16);
-      const r = isGlobal
-        ? await this.deliver(ids, { title: `${g.title ?? 'Global meditation'} in ${g.reminderMin} minutes`, body: `Everyone sits together at ${time} UTC. ${g.waiting} people are already in the lobby.`, type: 'group_warning', deepLink: 'wehum://global', inbox: true })
-        : await this.deliver(ids, { title: auto.title, body: fill(auto.body, { title: g.title ?? 'The Meditation of the Day', time: `${time} UTC`, waiting: g.waiting }), type: 'group_warning', deepLink: 'wehum://group', inbox: true });
-      await this.count('group_warning', r.delivered.length);
-      total += r.delivered.length;
+      // the start time is shown on each person's own clock (users.timezone follows the device), so one push per time zone
+      const zones = new Map<string, string[]>();
+      const rows = ids.length ? await this.db.select({ id: users.id, tz: users.timezone }).from(users).where(inArray(users.id, ids)) : [];
+      for (const u of rows) zones.set(u.tz, [...(zones.get(u.tz) ?? []), u.id]);
+      for (const [tz, zoneIds] of zones) {
+        const time = localClock(Date.parse(g.startsAt), tz).hhmm;
+        const r = isGlobal
+          ? await this.deliver(zoneIds, { title: `${g.title ?? 'Global meditation'} in ${g.reminderMin} minutes`, body: `Everyone sits together at ${time}. ${g.waiting} people are already in the lobby.`, type: 'group_warning', deepLink: 'wehum://global', inbox: true })
+          : await this.deliver(zoneIds, { title: auto.title, body: fill(auto.body, { title: g.title ?? 'The Meditation of the Day', time, waiting: g.waiting }), type: 'group_warning', deepLink: 'wehum://group', inbox: true });
+        await this.count('group_warning', r.delivered.length);
+        total += r.delivered.length;
+      }
     }
     return total;
   }

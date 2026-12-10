@@ -225,7 +225,7 @@ describe('P8 group warning and trial ending', () => {
     const now = Date.parse('2026-12-01T15:50:00Z');
     await q(`UPDATE app_config SET value = jsonb_set(jsonb_set(value, '{startUtc}', '"16:00"'), '{reminderMin}', '10') WHERE key='group'`);
     await q(`DELETE FROM app_config WHERE key='group' AND false`);
-    const optedIn = await phone({ reminder: '03:00' }); await q(`UPDATE users SET group_warning=true WHERE id=$1`, [optedIn.id]);
+    const optedIn = await phone({ reminder: '03:00', tz: 'Europe/Berlin' }); await q(`UPDATE users SET group_warning=true WHERE id=$1`, [optedIn.id]);
     const tapped = await phone({ reminder: '03:00' });
     const neither = await phone({ reminder: '03:00' });
     // "Remind me" through the API: the next group is today's (not over yet at `now`)
@@ -237,7 +237,10 @@ describe('P8 group warning and trial ending', () => {
     await push().minute(now + 20_000);
     const got = sent.filter((m) => m.data.type === 'group_warning');
     expect(got.map((m) => m.token).sort()).toEqual([optedIn.token, tapped.token].sort());
-    expect(got[0]!.body).toContain('16:00 UTC');
+    // each person sees the start on their own clock, with no "UTC" label
+    expect(to(optedIn).find((m) => m.data.type === 'group_warning')!.body).toContain('starts at 17:00.');
+    expect(to(tapped).find((m) => m.data.type === 'group_warning')!.body).toContain('starts at 16:00.');
+    expect(got.every((m) => !m.body.includes('UTC'))).toBe(true);
     expect(to(neither).filter((m) => m.data.type === 'group_warning')).toHaveLength(0);
     sent = [];
     await push().minute(now + 40_000); // same minute again
