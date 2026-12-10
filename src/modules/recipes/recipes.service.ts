@@ -16,7 +16,7 @@ const Block = z.discriminatedUnion('type', [
 export const RecipeDto = z.object({
   name: z.string().trim().min(1).max(60),
   lengthMin: z.number().int().min(5).max(60),
-  openingId: id.nullish(), soundId: id.nullish(),
+  openingId: id.nullish(), closingId: id.nullish(), soundId: id.nullish(),
   soundLevel: z.number().int().min(0).max(100).default(50),
   texture: z.enum(['simple', 'rich']).default('simple'),
   bells: z.object({ start: z.boolean().default(true), end: z.boolean().default(true), intervalMin: z.number().int().min(0).max(60).default(0) }).strict().default({}),
@@ -35,7 +35,7 @@ export class RecipesService {
 
   private view(r: Row) {
     return {
-      id: r.id, name: r.name, lengthMin: r.lengthMin, openingId: r.openingId, soundId: r.soundId, soundLevel: r.soundLevel, texture: r.texture, bells: r.bells, blocks: r.blocks,
+      id: r.id, name: r.name, lengthMin: r.lengthMin, openingId: r.openingId, closingId: r.closingId, soundId: r.soundId, soundLevel: r.soundLevel, texture: r.texture, bells: r.bells, blocks: r.blocks,
       shareSlug: r.shareSlug, shareUrl: r.shareSlug ? `${env.APP_LINK_BASE}/r/${r.shareSlug}` : null, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
     };
   }
@@ -44,6 +44,7 @@ export class RecipesService {
   private async check(b: Partial<RecipeInput>) {
     const ref = new Map<string, string>(); // id → where it is used
     if (b.openingId) ref.set(b.openingId, 'openingId');
+    if (b.closingId) ref.set(b.closingId, 'closingId');
     if (b.soundId) ref.set(b.soundId, 'soundId');
     b.blocks?.forEach((x, i) => { if (x.type === 'block') ref.set(x.blockId, `blocks.${i}.blockId`); });
     if (!ref.size) return;
@@ -53,6 +54,7 @@ export class RecipesService {
     for (const [bid, path] of ref) {
       if (!kinds.has(bid)) fields.push({ path, message: 'This sound is not available' });
       else if (path === 'openingId' && kinds.get(bid) !== 'opening') fields.push({ path, message: 'Not an opening' });
+      else if (path === 'closingId' && kinds.get(bid) !== 'closing') fields.push({ path, message: 'Not a finishing' });
       else if (path === 'soundId' && kinds.get(bid) !== 'sound') fields.push({ path, message: 'Not a background sound' });
     }
     if (fields.length) throw new AppError('VALIDATION_FAILED', 'Some choices are not available', { fields });
@@ -66,7 +68,7 @@ export class RecipesService {
     const [{ n }] = await this.db.select({ n: count() }).from(recipes).where(eq(recipes.userId, userId)) as [{ n: number }];
     if (n >= MAX_PER_USER) throw new AppError('INVALID_STATE', `You can save up to ${MAX_PER_USER} meditations`);
     await this.check(b);
-    const [r] = await this.db.insert(recipes).values({ id: uuid(), userId, ...b, openingId: b.openingId ?? null, soundId: b.soundId ?? null }).returning();
+    const [r] = await this.db.insert(recipes).values({ id: uuid(), userId, ...b, openingId: b.openingId ?? null, closingId: b.closingId ?? null, soundId: b.soundId ?? null }).returning();
     return this.view(r!);
   }
 
@@ -105,6 +107,6 @@ export class RecipesService {
   async shared(slug: string) {
     const [r] = await this.db.select().from(recipes).where(eq(recipes.shareSlug, slug));
     if (!r) throw new AppError('NOT_FOUND', 'This link does not exist any more');
-    return { slug, name: r.name, lengthMin: r.lengthMin, openingId: r.openingId, soundId: r.soundId, soundLevel: r.soundLevel, texture: r.texture, bells: r.bells, blocks: r.blocks };
+    return { slug, name: r.name, lengthMin: r.lengthMin, openingId: r.openingId, closingId: r.closingId, soundId: r.soundId, soundLevel: r.soundLevel, texture: r.texture, bells: r.bells, blocks: r.blocks };
   }
 }

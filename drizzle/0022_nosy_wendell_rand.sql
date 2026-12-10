@@ -1,0 +1,1 @@
+ALTER TABLE "recipes" ADD COLUMN "closing_id" uuid;

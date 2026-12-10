@@ -447,6 +447,7 @@ describe('P4 programs (member)', () => {
 describe('P4 recipes (Build your own)', () => {
   const blocks = async () => ({
     opening: (await q<{ id: string }>(`SELECT id FROM sound_blocks WHERE kind='opening' ORDER BY "order" LIMIT 1`))[0]!.id,
+    closing: (await q<{ id: string }>(`SELECT id FROM sound_blocks WHERE kind='closing' ORDER BY "order" LIMIT 1`))[0]!.id,
     sound: (await q<{ id: string }>(`SELECT id FROM sound_blocks WHERE kind='sound' ORDER BY "order" LIMIT 1`))[0]!.id,
     core: (await q<{ id: string }>(`SELECT id FROM sound_blocks WHERE kind='core' ORDER BY "order" LIMIT 1`))[0]!.id,
     loop: (await q<{ id: string }>(`SELECT id FROM sound_blocks WHERE kind='loop' ORDER BY "order" LIMIT 1`))[0]!.id,
@@ -465,13 +466,13 @@ describe('P4 recipes (Build your own)', () => {
 
   it('create with defaults, list (newest edit first), patch, delete', async () => {
     const m = await member(app, db), b = await blocks();
-    const full = { name: '  Evening reset ', lengthMin: 20, openingId: b.opening, soundId: b.sound, soundLevel: 35, texture: 'rich', bells: { start: true, end: false, intervalMin: 5 }, blocks: [{ type: 'block', blockId: b.loop, count: 3 }, { type: 'silence' }, { type: 'block', blockId: b.core }] };
+    const full = { name: '  Evening reset ', lengthMin: 20, openingId: b.opening, closingId: b.closing, soundId: b.sound, soundLevel: 35, texture: 'rich', bells: { start: true, end: false, intervalMin: 5 }, blocks: [{ type: 'block', blockId: b.loop, count: 3 }, { type: 'silence' }, { type: 'block', blockId: b.core }] };
     const a = await h().post('/v1/recipes', full, { token: m.accessToken });
     expect(a.status).toBe(201);
-    expect(a.body.data).toMatchObject({ name: 'Evening reset', lengthMin: 20, openingId: b.opening, soundId: b.sound, soundLevel: 35, texture: 'rich', shareSlug: null, shareUrl: null });
+    expect(a.body.data).toMatchObject({ name: 'Evening reset', lengthMin: 20, openingId: b.opening, closingId: b.closing, soundId: b.sound, soundLevel: 35, texture: 'rich', shareSlug: null, shareUrl: null });
     expect(a.body.data.blocks).toEqual([{ type: 'block', blockId: b.loop, count: 3 }, { type: 'silence' }, { type: 'block', blockId: b.core, count: 1 }]);
     const d = await h().post('/v1/recipes', base({ name: 'Quick' }), { token: m.accessToken });
-    expect(d.body.data).toMatchObject({ soundLevel: 50, texture: 'simple', bells: { start: true, end: true, intervalMin: 0 }, blocks: [], openingId: null, soundId: null });
+    expect(d.body.data).toMatchObject({ soundLevel: 50, texture: 'simple', bells: { start: true, end: true, intervalMin: 0 }, blocks: [], openingId: null, closingId: null, soundId: null });
     await new Promise((r) => setTimeout(r, 15));
     const p = await h().patch(`/v1/recipes/${a.body.data.id}`, { name: 'Evening reset v2', soundLevel: 80 }, { token: m.accessToken });
     expect(p.body.data).toMatchObject({ name: 'Evening reset v2', soundLevel: 80, lengthMin: 20 });
@@ -494,6 +495,7 @@ describe('P4 recipes (Build your own)', () => {
     expect(missing.body.error.details.fields.map((f: { path: string }) => f.path)).toEqual(['openingId', 'blocks.0.blockId']);
     expect((await post({ openingId: b.core })).body.error.details.fields[0]).toMatchObject({ path: 'openingId', message: 'Not an opening' });
     expect((await post({ soundId: b.opening })).body.error.details.fields[0]).toMatchObject({ path: 'soundId', message: 'Not a background sound' });
+    expect((await post({ closingId: b.opening })).body.error.details.fields[0]).toMatchObject({ path: 'closingId', message: 'Not a finishing' });
     await q(`UPDATE sound_blocks SET visible=false WHERE id=$1`, [b.sound]);
     expect((await post({ soundId: b.sound })).status).toBe(400); // hidden by the CMS: the option disappears
     await q(`UPDATE sound_blocks SET visible=true WHERE id=$1`, [b.sound]);
@@ -530,7 +532,7 @@ describe('P4 recipes (Build your own)', () => {
     const open = await h().get(`/v1/recipes/shared/${s1.body.data.slug}`, { token: free.accessToken }); // anyone with the app
     expect(open.status).toBe(200);
     expect(open.body.data).toMatchObject({ slug: s1.body.data.slug, name: 'Sunday ÖM — the long one', lengthMin: 15, soundId: b.sound });
-    expect(Object.keys(open.body.data).sort()).toEqual(['blocks', 'bells', 'lengthMin', 'name', 'openingId', 'slug', 'soundId', 'soundLevel', 'texture'].sort());
+    expect(Object.keys(open.body.data).sort()).toEqual(['blocks', 'bells', 'lengthMin', 'name', 'openingId', 'closingId', 'slug', 'soundId', 'soundLevel', 'texture'].sort());
     expect(JSON.stringify(open.body)).not.toContain(m.me.id);
     expect((await h().get('/v1/recipes/shared/nope-0000', { token: free.accessToken })).status).toBe(404);
     expect((await h().get('/v1/recipes/shared/X', { token: free.accessToken })).status).toBe(400);

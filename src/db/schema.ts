@@ -461,6 +461,7 @@ export const recipes = pgTable('recipes', {
   name: varchar('name', { length: 60 }).notNull(),
   lengthMin: integer('length_min').notNull(),
   openingId: uuid('opening_id'),
+  closingId: uuid('closing_id'),
   soundId: uuid('sound_id'),
   soundLevel: integer('sound_level').notNull().default(50),
   texture: varchar('texture', { length: 10 }).notNull().default('simple'),

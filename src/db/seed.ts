@@ -134,7 +134,7 @@ export async function seed(url?: string) {
     const blocks: [typeof s.blockKind.enumValues[number], string, number, boolean][] = [
       ['opening', 'Arrive (Raphael)', 90, false], ['opening', 'Settle the breath', 120, false],
       ['core', 'Breath focus', 300, true], ['core', 'Body awareness', 300, true],
-      ['closing', 'Return gently', 60, false], ['closing', 'Gratitude close', 90, false],
+      ['closing', 'Outro (Raphael)', 60, false], ['closing', 'Return gently', 60, false], ['closing', 'Gratitude close', 90, false],
       ['sound', 'Rain', 600, true], ['sound', 'Ocean', 600, true], ['sound', 'Forest', 600, true],
       ['bell', 'Tibetan bowl', 8, false], ['bell', 'Soft chime', 5, false], ['bell', 'Temple bell', 6, false], ['bell', 'Three dissolving gongs', 14, false],
       ['loop', 'OM loop', 12, true], ['loop', 'Mantra loop', 20, true],
