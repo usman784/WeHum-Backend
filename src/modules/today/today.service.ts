@@ -154,6 +154,15 @@ export class TodayService {
     return { ...g, ...details, waitingByBelt: lobby.byBelt, intentionCounts: lobby.intentions, myIntention: mine };
   }
 
+  async groupSchedule(user: AppUser, timeZone: string) {
+    const sits = await this.group.remainingToday(timeZone);
+    if (!sits.length) return [];
+    const p = this.redis.pipeline();
+    for (const s of sits) p.sismember(`lobby:remind:${s.date}`, user.id);
+    const res = (await p.exec()) ?? [];
+    return sits.map((s, i) => ({ ...s, reminding: res[i]?.[1] === 1 }));
+  }
+
   async setIntention(user: AppUser, slot: string, intention: string) {
     const [details, g] = await Promise.all([this.group.details(), this.group.forSlot(slot)]);
     if (!details.intentions.includes(intention)) throw new AppError('VALIDATION_FAILED', 'Pick one of the offered intentions', { fields: [{ path: 'intention', message: 'Not an option' }] });

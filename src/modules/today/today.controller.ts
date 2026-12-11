@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { CurrentUser, SkipVersionGate, type AppUser } from '../../common/auth';
 import { notModified, PRIVATE } from '../../common/etag';
+import { timezoneFromHeader } from '../../common/timezone';
 import { Zod } from '../../common/zod';
 import { GroupService, SLOT } from './group.service';
 import { TodayService } from './today.service';
@@ -36,6 +37,13 @@ export class TodayController {
   async next(@CurrentUser() u: AppUser, @Query(new Zod(z.object({ kind: z.enum(['group', 'global']).default('group') }))) q: { kind: 'group' | 'global' }, @Res({ passthrough: true }) res: FastifyReply) {
     res.header('cache-control', PRIVATE);
     return this.today.nextGroup(u, q.kind);
+  }
+
+  /** Today's group sits still to come on the person's own clock (`X-Timezone`), each with whether they asked for a reminder. */
+  @Get('group/schedule')
+  async schedule(@CurrentUser() u: AppUser, @Headers('x-timezone') tz: string | undefined, @Res({ passthrough: true }) res: FastifyReply) {
+    res.header('cache-control', PRIVATE);
+    return { items: await this.today.groupSchedule(u, timezoneFromHeader(tz) ?? 'UTC') };
   }
 
   /** Saves the person's intention for a sit (one of the configured options). */

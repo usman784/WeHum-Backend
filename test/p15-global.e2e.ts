@@ -66,6 +66,43 @@ describe('group meditation: every 4 hours', () => {
   });
 });
 
+describe("Together: today's schedule", () => {
+  const EVERY_HOUR = { cadence: 'hourly', hourly: { fromHourUtc: 0, toHourUtc: 23, lengthMin: 10, stepHours: 1 } };
+  it('lists every sit not over yet up to the end of the local day (Karachi, UTC+5), earliest first', async () => {
+    await setGroup(EVERY_HOUR);
+    const sits = await app.get(GroupService).remainingToday('Asia/Karachi', at('2026-10-21T09:05:00Z')); // 14:05 in Karachi, the 09:00 sit is live
+    expect(sits.map((s) => s.date)).toEqual(Array.from({ length: 10 }, (_, i) => `2026-10-21T${String(9 + i).padStart(2, '0')}`)); // 14:00 … 23:00 local
+    expect(sits[0].state).toBe('live');
+  });
+
+  it('once a day: the single daily sit, gone from the list once it is over', async () => {
+    await setGroup({ cadence: 'daily', startUtc: '16:00', lengthMin: 30 });
+    const g = app.get(GroupService);
+    expect((await g.remainingToday('UTC', at('2026-10-21T09:00:00Z'))).map((s) => s.date)).toEqual(['2026-10-21']);
+    expect(await g.remainingToday('UTC', at('2026-10-21T17:00:00Z'))).toEqual([]);
+  });
+
+  it('/v1/group/schedule uses X-Timezone; a reminder can be set for several sits by slot and shows in the list', async () => {
+    await setGroup(EVERY_HOUR);
+    const m = await member(app, db);
+    const tz = { 'x-timezone': new Date().getUTCHours() < 22 ? 'UTC' : 'Pacific/Honolulu' }; // a zone that still has sits left today, whenever the suite runs
+    const first = await h().get('/v1/group/schedule', { token: m.accessToken, headers: tz });
+    expect(first.status).toBe(200);
+    const items = first.body.data.items as { date: string; reminding: boolean }[];
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.every((i) => i.reminding === false)).toBe(true);
+    const later = items.slice(-2).map((i) => i.date);
+    for (const slot of later) expect((await h().put(`/v1/group/remind?slot=${slot}`, {}, { token: m.accessToken })).body.data).toMatchObject({ date: slot, reminding: true });
+    const again = (await h().get('/v1/group/schedule', { token: m.accessToken, headers: tz })).body.data.items as { date: string; reminding: boolean }[];
+    expect(again.filter((i) => i.reminding).map((i) => i.date)).toEqual(later);
+    expect((await h().del(`/v1/group/remind?slot=${later[0]}`, { token: m.accessToken })).body.data).toMatchObject({ date: later[0], reminding: false });
+    expect(await redis.sismember(`lobby:remind:${later[0]}`, m.me.id)).toBe(0);
+    // a sit that is over cannot be reminded; a bad slot id is refused
+    expect((await h().put('/v1/group/remind?slot=2020-01-01T08', {}, { token: m.accessToken })).status).toBe(400);
+    expect((await h().put('/v1/group/remind?slot=tomorrow', {}, { token: m.accessToken })).status).toBe(400);
+  });
+});
+
 describe('global meditation: once a week, all together', () => {
   it('is the next Sunday at the set time, with its own lobby window and length', async () => {
     await setGroup({ ...EVERY_4H, ...SUNDAY_16 });

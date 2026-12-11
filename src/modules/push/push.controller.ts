@@ -12,7 +12,7 @@ import { Zod } from '../../common/zod';
 import { devices, inboxItems, users } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
-import { GroupService } from '../today/group.service';
+import { GroupService, SLOT } from '../today/group.service';
 import { PushTransport } from './push.transport';
 
 const DeviceDto = z.object({
@@ -24,6 +24,7 @@ const DeviceTimezoneDto = z.object({ pushToken: z.string().min(10).max(512), tim
 const InboxQuery = z.object({ cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(50).default(20) });
 const ReadDto = z.object({ ids: z.array(z.string().uuid()).min(1).max(100).optional(), all: z.literal(true).optional() }).strict().refine((b) => !!b.ids !== !!b.all, 'Send ids or all');
 const Id = new Zod(z.string().uuid());
+const RemindQuery = z.object({ slot: z.string().regex(SLOT).optional() });
 
 @ApiTags('Push & inbox')
 @ApiBearerAuth()
@@ -103,19 +104,26 @@ export class PushController {
     return { removed: r.length };
   }
 
-  /** "Remind me" on the lobby: this person gets the group warning for the next start. */
+  /** "Remind me": this person gets the group warning for one sit (`?slot=`, from Today's schedule), or the next one when no slot is given. */
   @HttpCode(200) @Put('group/remind')
-  async remind(@CurrentUser() u: AppUser) {
-    const g = await this.group.next();
+  async remind(@CurrentUser() u: AppUser, @Query(new Zod(RemindQuery)) q: z.infer<typeof RemindQuery>) {
+    const g = await this.sit(q.slot);
     await this.redis.sadd(`lobby:remind:${g.date}`, u.id);
     await this.redis.expire(`lobby:remind:${g.date}`, 3 * 86_400);
     return { date: g.date, startsAt: g.startsAt, reminding: true };
   }
 
   @HttpCode(200) @Delete('group/remind')
-  async unremind(@CurrentUser() u: AppUser) {
-    const g = await this.group.next();
+  async unremind(@CurrentUser() u: AppUser, @Query(new Zod(RemindQuery)) q: z.infer<typeof RemindQuery>) {
+    const g = await this.sit(q.slot);
     await this.redis.srem(`lobby:remind:${g.date}`, u.id);
     return { date: g.date, startsAt: g.startsAt, reminding: false };
+  }
+
+  private async sit(slot?: string) {
+    if (!slot) return this.group.next();
+    const g = await this.group.forSlot(slot);
+    if (g.state === 'ended') throw new AppError('VALIDATION_FAILED', 'This group meditation is over', { fields: [{ path: 'slot', message: 'Already over' }] });
+    return g;
   }
 }

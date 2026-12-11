@@ -93,6 +93,23 @@ export class GroupService {
     return t.state === 'ended' ? this.forDate(addDaysIso(today, 1), now) : t;
   }
 
+  /** Together's "Today's schedule": every group sit not over yet that starts on the person's local date, earliest first. */
+  async remainingToday(timeZone: string, now = Date.now()) {
+    const cfg = await this.config.value<GroupConfig>('group');
+    const localDate = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(ms);
+    const today = localDate(now), utcToday = new Date(now).toISOString().slice(0, 10);
+    const slots = cfg.cadence === 'hourly' && cfg.hourly
+      // the hour before (may still be live) through the next 25 hours cover any local day (zones run from UTC-12 to UTC+14)
+      ? Array.from({ length: 27 }, (_, i) => Math.floor(now / HOUR_MS) * HOUR_MS + (i - 1) * HOUR_MS).filter((t) => sitHour(new Date(t).getUTCHours(), cfg.hourly!)).map(hourSlot)
+      : [-1, 0, 1].map((d) => addDaysIso(utcToday, d));
+    const out = [];
+    for (const s of slots) {
+      const g = await this.forSlot(s, now);
+      if (g.state !== 'ended' && localDate(Date.parse(g.startsAt)) === today) out.push(g);
+    }
+    return out;
+  }
+
   /** What Today shows as "the group": the next sit through the day when the settings say so, else the daily sit of that date. */
   async forToday(date: string, now = Date.now()) {
     const cfg = await this.config.value<GroupConfig>('group');
