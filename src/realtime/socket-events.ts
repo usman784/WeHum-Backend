@@ -61,7 +61,7 @@ export interface LiveServerToClient {
   'gratitude:removed': (p: { kind: 'gratitude' | 'affirmation' | 'love'; id: string }) => void;
   /** `rev` grows with every change of the account's access: a client drops an event older than the one it has. `source` is none | paid | beta | paid+beta. */
   'entitlement:changed': (p: { active: boolean; productId: string | null; periodType: string | null; expiresAt: string | null; billingIssue: boolean; source?: string; betaExpiresAt?: string | null; rev?: number; willRenew?: boolean; isFounding?: boolean; userId?: string }) => void;
-  /** Something about the account was changed from the CMS (reason `sample_reset` | `progress_reset`): refetch the profile and progress. */
+  /** Something about the account was changed from the CMS (reason `sample_reset` | `progress_reset`): refetch the profile and progress. Reason `stats`: a meditation was counted, refetch progress only. */
   'account:changed': (p: { reason: string }) => void;
   /** The person finished a meditation (any device): mark it practiced. */
   'practiced:changed': (p: { sessionId: string; at: string }) => void;

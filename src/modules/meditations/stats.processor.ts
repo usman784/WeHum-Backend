@@ -3,6 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
 import { meditations, motdDays, userDailyStats, userStats } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
+import { RealtimeBus } from '../../infra/realtime-bus';
 import { K, REDIS } from '../../infra/redis';
 import { applyChallengeDay } from '../coming-soon/challenge-progress';
 import { CountersService } from './counters.service';
@@ -12,7 +13,7 @@ const APPLIED_TTL_SEC = 7 * 86_400;
 /** Job `stats.meditation` (spec §8.2): idempotent by meditation id, so retries and duplicates never double count. */
 @Injectable()
 export class StatsProcessor {
-  constructor(@Inject(DRIZZLE) private readonly db: DB, @Inject(REDIS) private readonly redis: Redis, private readonly counters: CountersService) {}
+  constructor(@Inject(DRIZZLE) private readonly db: DB, @Inject(REDIS) private readonly redis: Redis, private readonly counters: CountersService, private readonly bus: RealtimeBus) {}
 
   /** Returns false when this meditation was already applied (or no longer exists). */
   async apply(meditationId: string): Promise<boolean> {
@@ -48,6 +49,8 @@ export class StatsProcessor {
     if (!applied) { await this.redis.del(K.statsDone(meditationId)); return false; }
     // best effort: the database part is done, so a Redis hiccup here must not make a retry count it twice
     if (applied.sessionId) await this.counters.bump(applied.sessionId, applied.completed).catch(() => null);
+    // the app's Today reads streak and week minutes from these stats: tell it they changed
+    if (applied.counted) await this.bus.publish('account:changed', { userId: applied.userId, reason: 'stats' }).catch(() => null);
     return true;
   }
 }

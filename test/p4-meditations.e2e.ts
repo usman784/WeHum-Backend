@@ -2,7 +2,8 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type Redis from 'ioredis';
 import { Client } from 'pg';
 import { v7 as uuid } from 'uuid';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RealtimeBus } from '../src/infra/realtime-bus';
 import { K, REDIS } from '../src/infra/redis';
 import { QUEUES, QueueService } from '../src/jobs/queues';
 import { WorkerRunner } from '../src/jobs/workers';
@@ -195,7 +196,10 @@ describe('P4 stats job', () => {
     await drain();
     await redis.del(K.statsDone(m.id)); // the job was lost before it was recorded as applied…
     await q(`DELETE FROM user_daily_stats WHERE user_id=$1`, [g.me.id]); await q(`DELETE FROM user_stats WHERE user_id=$1`, [g.me.id]);
+    const publish = vi.spyOn(app.get(RealtimeBus), 'publish');
     expect(await app.get(StatsProcessor).apply(m.id)).toBe(true); // …so the retry rebuilds it
+    expect(publish).toHaveBeenCalledWith('account:changed', { userId: g.me.id, reason: 'stats' }); // the app reloads Today's streak and minutes
+    publish.mockRestore();
     expect((await q<{ meditations_total: number }>(`SELECT meditations_total FROM user_stats WHERE user_id=$1`, [g.me.id]))[0]!.meditations_total).toBe(1);
   });
 
