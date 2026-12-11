@@ -30,7 +30,7 @@ export interface LiveSnapshot {
 
 /** The `silence:live` socket payload from {@link LiveService.silence}. */
 export const silenceLive = (s: Awaited<ReturnType<LiveService['silence']>>, at: number): SilenceLive =>
-  ({ people: s.people, countries: s.countries, top: s.top, todayTop: s.todayTop, belts: s.belts, quiet: s.quiet, at });
+  ({ people: s.people, countries: s.countries, top: s.top, todayTop: s.todayTop, todayTotal: s.todayTotal, belts: s.belts, quiet: s.quiet, at });
 
 /** Reads the live numbers the presence engine keeps in Redis (spec §7.4). Never faked: no presence → 0. */
 @Injectable()
@@ -88,7 +88,7 @@ export class LiveService {
     const [rows, today] = await Promise.all([
       this.presenceRows().catch(() => []),
       this.db.execute<{ country: string | null; n: number }>(sql`
-        SELECT country, count(*)::int AS n FROM meditations WHERE kind = 'silence' AND counted AND started_at >= ${dayStart} GROUP BY country`).then((r) => r.rows).catch(() => []),
+        SELECT country, count(*)::int AS n FROM meditations WHERE kind = 'silence' AND (counted OR completed) AND started_at >= ${dayStart} GROUP BY country`).then((r) => r.rows).catch(() => []),
     ]);
     const mine = rows.filter((r) => r.mode === 'silence');
     const belts = emptyBelts();

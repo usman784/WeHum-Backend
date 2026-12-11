@@ -93,7 +93,7 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
     await this.bus.publishMany(events);
     // Silence Room (Stitch): people meditating in silence now, by belt and by country (map + list), today's countries
     const sil = await this.live.silence(now);
-    const silSig = hash({ p: sil.people, b: sil.belts, t: sil.top, d: sil.todayTop });
+    const silSig = hash({ p: sil.people, b: sil.belts, t: sil.top, d: sil.todayTop, n: sil.todayTotal });
     if (silSig !== this.lastSilence) { this.lastSilence = silSig; await this.bus.publish('silence:live', silenceLive(sil, now)); }
     return { liveAgg: published, sessions: events.length };
   }

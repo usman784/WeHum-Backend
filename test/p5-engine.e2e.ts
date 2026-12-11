@@ -280,6 +280,20 @@ describe('P5 ticker: publishes only what changed', () => {
     expect(ev('silence:live').at(-1).top).toEqual([{ c: 'GB', n: 2 }, { c: 'PK', n: 2 }]); // a new country count goes out at once
   });
 
+  it('silence:live carries today\'s finished sits (counted or completed), and a new one goes out on the next tick', async () => {
+    const g = await guest(app);
+    const sit = (kind: string, counted: boolean, completed: boolean) => db.query(
+      `INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date, country)
+       VALUES ($1, $2, $3, now() - interval '2 minutes', now(), 120, $4, $5, current_date, 'PK')`, [uuid(), g.me.id, kind, counted, completed]);
+    await sit('silence', true, false); await sit('silence', false, true); // both count
+    await sit('silence', false, false); await sit('solo', true, true); // a 10-second try and another room do not
+    await ticker.presenceTick(); await sleep(30);
+    expect(ev('silence:live').at(-1)).toMatchObject({ people: 0, todayTotal: 2 });
+    await sit('silence', true, true);
+    await ticker.presenceTick(); await sleep(30);
+    expect(ev('silence:live').at(-1).todayTotal).toBe(3); // the room's "today" number moves without a reload
+  });
+
   it('session:live only for changed sessions, with a final zero when a session empties', async () => {
     const s1 = uuid(), s2 = uuid(), a = uuid(), b = uuid(), id = uuid();
     await presence.start({ meditationId: id, userId: a, sessionId: s1, country: 'DE', mode: 'solo' });

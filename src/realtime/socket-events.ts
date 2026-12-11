@@ -25,6 +25,7 @@ export interface SilenceLive {
   countries: number;
   top: { c: string; n: number }[];
   todayTop: { c: string; n: number }[]; // where people meditated in silence today (the map of a quiet room)
+  todayTotal: number; // silence sits finished today (counted or completed), so the room's "today" number moves live
   belts: { americas: number; emea: number; apac: number };
   quiet: boolean;
   at: number;
