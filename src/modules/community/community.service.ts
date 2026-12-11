@@ -210,7 +210,7 @@ export class CommunityService {
     }).from(dedications).innerJoin(sessions, eq(sessions.id, dedications.sessionId)).innerJoin(users, eq(users.id, dedications.userId))
       .where(where).orderBy(...(order.length ? order : [desc(dedications.createdAt)])).limit(limit);
     return rows.map((r) => ({
-      id: r.d.id, sessionId: r.d.sessionId, sessionTitle: r.title, userId: r.d.userId, firstName: r.d.firstName, country: r.d.country, text: r.d.text,
+      id: r.d.id, sessionId: r.d.sessionId, sessionTitle: r.title, userId: r.d.userId, firstName: r.d.firstName, country: r.d.country, place: r.d.place, text: r.d.text,
       status: r.d.status, autoFlags: r.d.autoFlags, reportCount: r.d.reportCount, reasons: r.reasons, crisis: r.priority === 1, holdingCount: r.d.holdingCount,
       userMuted: !!r.muted, createdAt: r.d.createdAt, moderatedAt: r.d.moderatedAt, moderatedBy: r.d.moderatedBy, _p: r.priority,
     }));
