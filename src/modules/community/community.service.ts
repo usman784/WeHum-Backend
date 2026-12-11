@@ -83,7 +83,8 @@ export class CommunityService {
     try {
       [row] = await this.db.insert(dedications).values({
         id: uuidv7(), sessionId: target.sessionId, userId: user.id, meditationId: target.meditationId, firstName: u.firstName?.trim() || 'Someone',
-        country: u.showCountry ? u.country : null, place: b.locationMode === 'city' && u.showCountry ? placeLabel(u.timezone, u.country) : null, text, status, autoFlags: flags,
+        // the poster's choice for this post: Worldwide shows no place at all, city shows the profile city + country
+        country: b.locationMode === 'city' ? u.country : null, place: b.locationMode === 'city' ? placeLabel(u.timezone, u.country, u.city) : null, text, status, autoFlags: flags,
       }).returning() as [Row];
     } catch (e) {
       await this.redis.decr(limitKey);

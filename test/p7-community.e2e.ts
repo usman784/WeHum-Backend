@@ -80,20 +80,33 @@ describe('P7 posting', () => {
     expect((await post(w, m, 'too old')).body.error.code).toBe('MEDITATION_REQUIRED');
   });
 
-  it('a clean post is visible at once, shows first name + country only, and is announced', async () => {
+  it('a clean post is visible at once, Worldwide by default (first name only, no place), and is announced', async () => {
     const w = await writer('Alex', 'DE');
     const m = await meditate(w.id);
     const r = await post(w, m, '  For my   sister.  ');
     expect(r.status).toBe(201);
     expect(r.body.data).toMatchObject({ status: 'visible', showHelp: false, dedicationsLeftToday: 2 });
     const [row] = await q(`SELECT * FROM dedications WHERE id=$1`, [r.body.data.id]);
-    expect(row).toMatchObject({ text: 'For my sister.', first_name: 'Alex', country: 'DE', status: 'visible' });
+    expect(row).toMatchObject({ text: 'For my sister.', first_name: 'Alex', country: null, place: null, status: 'visible' });
     await settle();
     expect(bus.some((e) => e.topic === 'dedication:new' && e.payload.items[0].id === r.body.data.id)).toBe(true);
     expect((await post(w, m, 'again')).body.error.code).toBe('MEDITATION_REQUIRED'); // one per meditation
     const feed = await http(app).get(`/v1/sessions/${row!.session_id}/dedications`, { token: w.token });
-    expect(feed.body.data[0]).toMatchObject({ id: r.body.data.id, firstName: 'Alex', country: 'DE', text: 'For my sister.', holdingCount: 0 });
+    expect(feed.body.data[0]).toMatchObject({ id: r.body.data.id, firstName: 'Alex', country: null, place: null, text: 'For my sister.', holdingCount: 0 });
     expect(JSON.stringify(feed.body)).not.toContain(w.id); // no user ids in the feed
+  });
+
+  it('locationMode city shows the profile city and country; worldwide shows no place', async () => {
+    const w = await writer('Sara', 'PK');
+    await q(`UPDATE users SET city='Lahore', timezone='Asia/Karachi', show_country=false WHERE id=$1`, [w.id]); // the per-post choice decides
+    const city = await http(app).post('/v1/dedications', { meditationId: await meditate(w.id), text: 'For my city.', locationMode: 'city' }, { token: w.token });
+    expect(city.status).toBe(201);
+    expect((await q(`SELECT country, place FROM dedications WHERE id=$1`, [city.body.data.id]))[0]).toMatchObject({ country: 'PK', place: 'Lahore, Pakistan' });
+    await q(`UPDATE users SET city=NULL WHERE id=$1`, [w.id]);
+    const tz = await http(app).post('/v1/dedications', { meditationId: await meditate(w.id), text: 'For my family.', locationMode: 'city' }, { token: w.token });
+    expect((await q(`SELECT place FROM dedications WHERE id=$1`, [tz.body.data.id]))[0]!.place).toBe('Karachi, Pakistan'); // no profile city: the time zone
+    const ww = await http(app).post('/v1/dedications', { meditationId: await meditate(w.id), text: 'For everyone.', locationMode: 'worldwide' }, { token: w.token });
+    expect((await q(`SELECT country, place FROM dedications WHERE id=$1`, [ww.body.data.id]))[0]).toMatchObject({ country: null, place: null });
   });
 
   it('text rules: 200 characters, no links or handles, empty is refused', async () => {
@@ -131,7 +144,7 @@ describe('P7 posting', () => {
     expect(r.status).toBe(201);
     expect(r.body.data).toMatchObject({ status: 'visible', dedicationsLeftToday: 2 });
     const [row] = await q(`SELECT * FROM dedications WHERE id=$1`, [r.body.data.id]);
-    expect(row).toMatchObject({ session_id: sid, first_name: 'Mia', country: 'FR' });
+    expect(row).toMatchObject({ session_id: sid, first_name: 'Mia', country: null });
     await settle();
     expect(bus.some((e) => e.topic === 'dedication:new' && e.payload.sessionId === sid && e.payload.items[0].id === r.body.data.id)).toBe(true);
     expect(bus.some((e) => e.topic === 'moderation:new' && e.payload.dedication.id === r.body.data.id)).toBe(true); // the CMS list updates live too

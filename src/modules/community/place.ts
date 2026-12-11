@@ -8,8 +8,8 @@ export function cityFromTimezone(tz: string | null | undefined): string | null {
 }
 
 /** "London, UK" style label, or null when the person keeps the place private. */
-export function placeLabel(tz: string | null | undefined, country: string | null | undefined): string | null {
-  const city = cityFromTimezone(tz);
+export function placeLabel(tz: string | null | undefined, country: string | null | undefined, profileCity?: string | null): string | null {
+  const city = profileCity?.trim() || cityFromTimezone(tz);
   const c = country ? countryName(country) : null;
   if (city && c) return `${city}, ${c}`;
   return city ?? c;
