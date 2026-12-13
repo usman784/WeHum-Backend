@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type Redis from 'ioredis';
 import { env } from '../config/env';
 import { NEEDS_REVIEW } from '../modules/community/community.service';
-import { dedications, entitlements, motdDays, offers } from '../db/schema';
+import { dedications, entitlements, offers } from '../db/schema';
 import { DRIZZLE, type DB } from '../infra/core.module';
 import { RealtimeBus } from '../infra/realtime-bus';
 import { K, REDIS } from '../infra/redis';
@@ -188,16 +188,21 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
   }
 
   // ── vibration + counters
+  /** Rolling windows, so the gauge never resets at midnight UTC: the last 24 h against the 28 days before them. */
   async vibrationInput(now = Date.now()) {
-    const date = utcDay(now);
-    const [meds, sameTime, today, group28] = await Promise.all([
-      this.redis.get(K.medsToday(date)),
-      this.db.execute<{ n: string }>(sql`SELECT (count(*) / 28.0)::text AS n FROM meditations WHERE counted AND started_at >= ${new Date(now - 28 * 86_400_000)} AND started_at < ${new Date(now)} AND ((started_at AT TIME ZONE 'UTC')::time) < ${new Date(now).toISOString().slice(11, 19)}::time`),
-      this.db.select({ joined: motdDays.groupJoined }).from(motdDays).where(eq(motdDays.date, date)).then((r) => r[0]?.joined ?? 0),
+    const date = utcDay(now), day = 86_400_000;
+    const [last24, usual, latestGroup, group28] = await Promise.all([
+      this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM meditations WHERE counted AND started_at > ${new Date(now - day)} AND started_at <= ${new Date(now)}`),
+      this.db.execute<{ n: string }>(sql`SELECT (count(*) / 28.0)::text AS n FROM meditations WHERE counted AND started_at >= ${new Date(now - 29 * day)} AND started_at <= ${new Date(now - day)}`),
+      // today's group meditation once it has started, otherwise yesterday's
+      this.db.execute<{ n: number }>(sql`SELECT group_joined AS n FROM motd_days WHERE date IN (${utcDay(now, -1)}, ${date}) AND group_joined > 0 ORDER BY date DESC LIMIT 1`),
       this.db.execute<{ n: string }>(sql`SELECT coalesce(avg(group_joined), 0)::text AS n FROM motd_days WHERE date >= ${utcDay(now, -28)} AND date < ${date}`),
     ]);
     const prev = await this.redis.get(K.vibration);
-    return { meditationsToday: Number(meds) || 0, avgSameTime28d: Number(sameTime.rows[0]?.n) || 0, groupJoinedToday: today, avgGroupJoined28d: Number(group28.rows[0]?.n) || 0, previous: prev === null ? null : Number(prev) };
+    return {
+      meditations24h: Number(last24.rows[0]?.n) || 0, avg24h28d: Number(usual.rows[0]?.n) || 0, groupJoinedLatest: Number(latestGroup.rows[0]?.n) || 0,
+      avgGroupJoined28d: Number(group28.rows[0]?.n) || 0, previous: prev === null ? null : Number(prev),
+    };
   }
 
   async vibrationTick(now = Date.now()) {

@@ -870,11 +870,13 @@ motd:{date}:users    SET userIds who practiced (counted meditation) — exact co
 
 ### 7.5 World Vibration (0–100)
 - **Job:** runs every 5 min.
-- **Formula:** `v = clamp(0,100, 50 * (meditationsToday / avg(meditations same hour, last 28 days)) + groupBonus)`.
-  - `groupBonus = min(30, 30 * groupJoinedToday / max(1, avgGroupJoined28d))`.
+- **Windows (rolling, no reset at midnight UTC):** `r = counted meditations in the last 24 h ÷ average per 24 h over the 28 days before`.
+- **Formula:** `v = clamp(0,100, 70·r / (r + 0.4) + groupBonus)`: a usual day (r = 1) = 50, 2× = 58, 4× = 64, ½× = 39; it never saturates.
+  - `groupBonus = 30·g / (g + max(10, avgGroupJoined28d))`, g = people in the most recent group meditation (today's once started, else yesterday's). Usual attendance = +15; approaches but never reaches 30; the floor of 10 stops one person maxing it out without history.
+  - No history: any activity counts as usual (r = 1).
 - **Smoothing:** EMA α = 0.3.
 - **Output:** stored in Redis `vibration:now` and included in `live:agg`.
-- **Info copy (app):** "rises when more people meditate on the same day and when group meditations gather many people at once."
+- **App:** labels Quiet < 33 ≤ Rising < 66 ≤ Strong; caption "50 means a usual day"; status pill says "Live" (≥ emptyRoomThreshold people now), not "Synchronized".
 
 ---
 
@@ -1571,3 +1573,8 @@ Full design: workspace `roadmap/2026-12-03-bug-reporting-implementation.md`.
 - **Alerts (P4 of the feedback spec):** `Mailer` channel `alerts` over `ALERT_SMTP_URL` to `BUG_ALERT_EMAILS`: critical/high reports, fix started, approval needed, live, app release needed, failed.
 - **Fix pipeline (P20, operator only):** migration 0020 (`bug_fix_runs`). Operator = admin email in `BUGFIX_OPERATOR_EMAILS` with two-step login; `GET /v1/admin/me` has `operator: true` only for them; their routes answer 404 to everyone else: `POST /v1/admin/bug-reports/:id/fix`, `POST /v1/admin/bug-fix-runs/:id/{approve,reject,revert}`, `GET/PUT /v1/admin/config/bugFix`. Client admins and the app see plain statuses (`needs_approval`→`fixing`, `deployed`→`resolved`). `repository_dispatch` → `.github/workflows/bugfix.yml` → `/agent/bug-fix-runs/:id` (BUGFIX_AGENT_TOKEN) → safety gate (`gate.ts`) + CI via `POST /webhooks/github` (HMAC) → squash merge → "Deploy demo server" webhook → live. Daily cap (Redis), kill switch, 60-minute sweep (`bugfix.sweep`). `bugFix.autoMerge` defaults to false.
 - Tests: `test/p19-bug-reports.e2e.ts` 10/10, `test/p20-bug-fix.e2e.ts` 9/9 (fake GitHub on :3997), `src/modules/bug-reports/gate.spec.ts` 4/4.
+
+### Global Presence gauge review (2026-12-13)
+- Client asked how the World Vibration gauge works. Fixed five weak points found in the review: (1) linear scale hit 100 at 2× normal → soft curve `70·r/(r+0.4)`; (2) one person maxed the +30 group bonus without history → `30·g/(g+max(10,avg))`; (3) reset at 00:00 UTC → rolling 24 h windows; (4) "Synchronized" pill renamed "Live"; (5) caption "50 means a usual day" + accurate info text.
+- Files: `src/realtime/vibration.ts`, `src/realtime/ticker.ts` (`vibrationInput`), `test/p5-engine.e2e.ts`; app `features/together/views/together_pages.dart`, `test/features/together_test.dart`.
+- `npx vitest run test/p5-engine.e2e.ts` → 27 passed. App: `flutter analyze` clean (only an untracked local scratch file warns), `flutter test` all green except the untracked local screenshot helper.

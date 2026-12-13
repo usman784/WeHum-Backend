@@ -47,26 +47,27 @@ beforeEach(async () => {
 afterAll(async () => { await db?.end(); await app?.close(); });
 
 describe('P5 pure rules', () => {
-  it('vibration: ratio to the usual, group bonus, clamp, EMA', () => {
-    const base = { meditationsToday: 100, avgSameTime28d: 100, groupJoinedToday: 0, avgGroupJoined28d: 0, previous: null };
-    expect(vibration(base)).toBe(50); // a normal day
-    expect(vibration({ ...base, meditationsToday: 50 })).toBe(25);
-    expect(vibration({ ...base, meditationsToday: 150 })).toBe(75);
-    expect(vibration({ ...base, meditationsToday: 400 })).toBe(100); // clamped
-    expect(vibration({ ...base, meditationsToday: 0 })).toBe(0);
-    expect(vibration({ ...base, groupJoinedToday: 300, avgGroupJoined28d: 600 })).toBe(65); // +15
-    expect(vibration({ ...base, meditationsToday: 100, groupJoinedToday: 5000, avgGroupJoined28d: 100 })).toBe(80); // bonus capped at 30
-    expect(vibration({ ...base, groupJoinedToday: 10, avgGroupJoined28d: 0 })).toBe(80); // no group history: bonus uses max(1, avg)
-    expect(vibration({ ...base, avgSameTime28d: 0, meditationsToday: 7 })).toBe(50); // no history: any activity is normal
-    expect(vibration({ ...base, avgSameTime28d: 0, meditationsToday: 0 })).toBe(0);
-    expect(vibration({ ...base, meditationsToday: 100, previous: 20 })).toBe(Math.round((EMA_ALPHA * 50 + (1 - EMA_ALPHA) * 20) * 10) / 10); // smoothed: 29
-    expect(vibration({ ...base, meditationsToday: 400, previous: 100 })).toBe(100);
+  it('vibration: soft curve on the ratio to the usual, group bonus with a floor, EMA', () => {
+    const base = { meditations24h: 100, avg24h28d: 100, groupJoinedLatest: 0, avgGroupJoined28d: 0, previous: null };
+    expect(vibration(base)).toBe(50); // a usual day
+    expect(vibration({ ...base, meditations24h: 50 })).toBe(38.9);
+    expect(vibration({ ...base, meditations24h: 200 })).toBe(58.3);
+    expect(vibration({ ...base, meditations24h: 400 })).toBe(63.6); // busy days keep rising, slowly…
+    expect(vibration({ ...base, meditations24h: 800 })).toBeGreaterThan(vibration({ ...base, meditations24h: 400 })); // …and never saturate
+    expect(vibration({ ...base, meditations24h: 0 })).toBe(0);
+    expect(vibration({ ...base, groupJoinedLatest: 600, avgGroupJoined28d: 600 })).toBe(65); // usual attendance: +15
+    expect(vibration({ ...base, groupJoinedLatest: 5000, avgGroupJoined28d: 100 })).toBe(79.4); // huge turnout: approaches +30, never reaches it
+    expect(vibration({ ...base, groupJoinedLatest: 1, avgGroupJoined28d: 0 })).toBe(52.7); // no group history: one person is +2.7, not +30
+    expect(vibration({ ...base, meditations24h: 1000, groupJoinedLatest: 100 })).toBe(94.6); // 10× usual on both: strong, still headroom
+    expect(vibration({ ...base, avg24h28d: 0, meditations24h: 7 })).toBe(50); // no history: any activity is usual
+    expect(vibration({ ...base, avg24h28d: 0, meditations24h: 0 })).toBe(0);
+    expect(vibration({ ...base, previous: 20 })).toBe(Math.round((EMA_ALPHA * 50 + (1 - EMA_ALPHA) * 20) * 10) / 10); // smoothed: 29
     const walk: number[] = []; let prev: number | null = null;
-    for (let i = 0; i < 12; i++) { prev = vibration({ ...base, meditationsToday: 200, previous: prev }); walk.push(prev); }
-    expect(walk[0]).toBe(100);
+    for (let i = 0; i < 12; i++) { prev = vibration({ ...base, meditations24h: 200, previous: prev }); walk.push(prev); }
+    expect(walk[0]).toBe(58.3);
     expect(walk.every((v) => v >= 0 && v <= 100)).toBe(true);
     let up: number | null = 0;
-    for (let i = 0; i < 20; i++) up = vibration({ ...base, meditationsToday: 100, previous: up });
+    for (let i = 0; i < 20; i++) up = vibration({ ...base, previous: up });
     expect(up!).toBeGreaterThanOrEqual(49.9); // converges to the raw value (to the 0.1 it is rounded to), never overshoots
     expect(up!).toBeLessThanOrEqual(50);
   });
@@ -398,30 +399,29 @@ describe('P5 dashboard KPIs + vibration job', () => {
     await redis.del(K.medsToday(date), K.minsToday(date), K.practiced(date));
   });
 
-  it('vibration job: reads today vs the usual, smooths with the previous value, stores it', async () => {
-    const now = Date.now();
+  it('vibration job: rolling last 24 h vs the 28 days before, latest group sit, smooths with the previous value, stores it', async () => {
+    const now = Date.now(), day = 86_400_000;
     const i0 = await ticker.vibrationInput(now);
-    expect(i0).toMatchObject({ meditationsToday: 0, groupJoinedToday: 0, previous: null });
-    await redis.set(K.medsToday(dayIso()), '40');
+    expect(i0).toMatchObject({ groupJoinedLatest: 0, previous: null }); // other tests in this file add sits, so counts below are deltas
+    const u = await guest(app);
+    const sit = (at: Date) => q(`INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date) VALUES ($1,$2,'solo',$3,$4,600,true,true,$5)`, [uuid(), u.me.id, at, new Date(at.getTime() + 600_000), at.toISOString().slice(0, 10)]);
+    // 3 sits in the last 24 h (one of them "yesterday" by the calendar: no midnight reset), 4 on earlier days
+    for (const ago of [3600_000, 6 * 3600_000, 23 * 3600_000]) await sit(new Date(now - ago));
+    for (let d = 2; d <= 5; d++) await sit(new Date(now - d * day));
     await q(`UPDATE motd_days SET group_joined = 120 WHERE date=$1`, [dayIso()]);
+    const input = await ticker.vibrationInput(now);
+    expect(input.meditations24h - i0.meditations24h).toBe(3);
+    expect(input.avg24h28d - i0.avg24h28d).toBeCloseTo(4 / 28, 5);
+    expect(input.groupJoinedLatest).toBe(120);
     const v1 = await ticker.vibrationTick(now);
     expect(v1).toBeGreaterThan(0);
-    expect(v1).toBeLessThanOrEqual(100);
+    expect(v1).toBeLessThan(100);
     expect(Number(await redis.get(K.vibration))).toBe(v1);
-    const input = await ticker.vibrationInput(now);
-    expect(input.previous).toBe(v1);
-    expect(input.groupJoinedToday).toBe(120);
-    const v2 = await ticker.vibrationTick(now);
-    expect(v2).toBe(vibration(input)); // second run uses the first as "previous"
+    const again = await ticker.vibrationInput(now);
+    expect(again.previous).toBe(v1);
+    expect(await ticker.vibrationTick(now)).toBe(vibration(again)); // second run uses the first as "previous"
     await q(`UPDATE motd_days SET group_joined = 0 WHERE date=$1`, [dayIso()]);
-    // the average over the last 28 days is computed in SQL from real meditations
-    const u = await guest(app);
-    for (let d = 1; d <= 4; d++) {
-      const at = new Date(now - d * 86_400_000 - 3600_000);
-      await q(`INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date) VALUES ($1,$2,'solo',$3,$4,600,true,true,$5)`, [uuid(), u.me.id, at, new Date(at.getTime() + 600_000), at.toISOString().slice(0, 10)]);
-    }
-    const withHistory = await ticker.vibrationInput(now);
-    expect(withHistory.avgSameTime28d).toBeGreaterThan(0); // 4 meditations an hour before "now" on earlier days, within 28 days
+    await q(`DELETE FROM meditations WHERE user_id=$1`, [u.me.id]);
   });
 
   it('reconcile tick returns what it rebuilt', async () => {
