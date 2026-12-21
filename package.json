@@ -22,7 +22,8 @@
     "load:presence": "tsx scripts/load-presence.ts",
     "load:group-start": "tsx scripts/load-group-start.ts",
     "attest:root": "curl -fsSL https://www.apple.com/certificateauthority/Apple_App_Attestation_Root_CA.pem | base64 | tr -d '\\n'",
-    "seed:demo": "tsx src/db/seed-demo.ts"
+    "seed:demo": "tsx src/db/seed-demo.ts",
+    "founding:import": "tsx src/db/import-founding.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1146.0",

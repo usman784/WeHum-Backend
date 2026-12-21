@@ -19,6 +19,7 @@ import { SocialVerifier } from './social.verifier';
 import { UsernameService, validateUsername } from '../me/username.service';
 import { CdnSigner } from '../../infra/cdn';
 import { EntitlementService } from '../entitlements/entitlement.service';
+import { FoundingService } from '../subscriptions/founding.service';
 import { opaqueToken, sha256, TokensService } from './tokens.service';
 
 export interface DeviceInfo { installId: string; platform: 'ios' | 'android'; appVersion: string; osVersion?: string; model?: string; timezone?: string }
@@ -42,6 +43,7 @@ export class AuthService {
     private readonly usernames: UsernameService,
     private readonly cdn: CdnSigner,
     private readonly ent: EntitlementService,
+    private readonly founding: FoundingService,
   ) {}
 
   // ───────────── sessions ─────────────
@@ -248,6 +250,7 @@ export class AuthService {
 
   /** New tokens after the user's state changed (guest → account). */
   private async reissue(user: AppUser) {
+    await this.founding.applyFast(user.id); // a guest that just linked a Podia email
     const [dev] = user.installId ? await this.db.select({ id: devices.id }).from(devices).where(eq(devices.installId, user.installId)) : [];
     return this.session(user.id, dev?.id ?? null, user.installId);
   }
@@ -258,6 +261,7 @@ export class AuthService {
       await tx.update(users).set({ lastActiveAt: new Date(), timezone: device?.timezone }).where(eq(users.id, userId));
       return device ? this.upsertDevice(tx, userId, device) : null;
     });
+    await this.founding.applyFast(userId); // Podia buyers: premium from the release date (best effort, never blocks login)
     return { ...(await this.session(userId, deviceId, device?.installId)), mergeToken };
   }
 
@@ -309,6 +313,12 @@ export class AuthService {
     let userId: string, mergeToken: string | null = null;
     if (ident) {
       userId = ident.userId;
+      const [prior] = await this.db.select({ v: users.emailVerifiedAt }).from(users).where(eq(users.id, userId));
+      if (!prior?.v) {
+        // nobody confirmed this account: whoever chose its password may not own the mailbox (pre-hijack), so only the link holder keeps it
+        await this.db.update(authIdentities).set({ passwordHash: null }).where(and(eq(authIdentities.provider, 'email'), eq(authIdentities.providerUid, row.email)));
+        await this.tokens.bumpTokenVersion(userId);
+      }
       await this.db.update(users).set({ emailVerifiedAt: new Date() }).where(and(eq(users.id, userId), isNull(users.emailVerifiedAt)));
       if (caller?.isGuest && caller.id !== userId) mergeToken = await this.mergeTokenFor(caller.id);
     } else if (caller?.isGuest) {
@@ -326,7 +336,10 @@ export class AuthService {
 
   async verifyEmail(token: string) {
     const row = await this.consumeEmailToken('verify', token);
-    await this.db.update(users).set({ emailVerifiedAt: new Date() }).where(eq(users.email, row.email));
+    // only the account the mail was sent for (a deleted one never gets verified)
+    const verified = await this.db.update(users).set({ emailVerifiedAt: new Date() })
+      .where(and(eq(users.email, row.email), isNull(users.deletedAt), row.userId ? eq(users.id, row.userId) : undefined)).returning({ id: users.id });
+    for (const v of verified) await this.founding.applyFast(v.id); // the app may be open already: syncUser pushes entitlement:changed
   }
 
   async forgot(email: string) {

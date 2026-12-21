@@ -186,6 +186,13 @@ export const websiteMemberships = pgTable('website_memberships', {
   updatedAt: updatedAt(),
 }, (t) => [index('website_memberships_renew_idx').on(t.renewing, t.endsAt)]);
 
+/** Podia buyers (CSV import). A verified account with one of these emails gets one founding year from the release date (see FoundingService). */
+export const foundingGrants = pgTable('founding_grants', {
+  email: varchar('email', { length: 254 }).primaryKey(), // lower case
+  name: varchar('name', { length: 200 }),
+  createdAt: createdAt(),
+});
+
 export const userStats = pgTable('user_stats', {
   userId: uuid('user_id').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   minutesTotal: integer('minutes_total').notNull().default(0),

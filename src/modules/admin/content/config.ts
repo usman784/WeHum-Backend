@@ -24,6 +24,9 @@ export const CONFIG_SCHEMAS = {
     minVersion: z.object({ ios: semver, android: semver }).strict(), maintenance: flag,
     /** Newest release per store: older apps get a dismissible "update available" prompt (below `minVersion`, which blocks). */
     latestVersion: z.object({ ios: semver, android: semver }).strict().optional(),
+    /** Release day (YYYY-MM-DD): founding memberships (Podia buyers) start on it and run 13 months. */
+    releaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d), 'Not a real date')
+      .refine((d) => Math.abs(Date.parse(`${d}T00:00:00Z`) - Date.now()) < 400 * 86_400_000, 'Must be within a year of today').optional(),
     storeUrls: z.object({ ios: z.string().url().max(300).or(z.literal('')), android: z.string().url().max(300).or(z.literal('')) }).strict().optional(),
     features: z.object({ challenges: flag, gratitude: flag, breathwork: flag, milestones: flag, intent: flag, streaks: flag.default(true), hourlySits: flag.default(false), heartRate: flag.default(false) }).strict(),
     supportEmail: z.string().email(), defaultReminderTime: hhmm, languages: z.array(z.string().max(10)).min(1).max(20),
