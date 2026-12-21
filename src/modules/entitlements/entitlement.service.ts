@@ -24,8 +24,10 @@ export class EntitlementService {
       db.select({ renewing: websiteMemberships.renewing }).from(websiteMemberships).where(eq(websiteMemberships.userId, userId)),
     ]);
     const access = resolveAccess(paid, grant, { suspended: !!u?.s, deleting: !!u?.d || !!u?.del || !u });
-    // RevenueCat reports a promotional grant as renewing for ever. Shown to the app: the CMS "Renewing" switch for website and Podia members, never for a plain gift
-    const shown = paid && (web || paid.store === 'promotional') ? { ...paid, willRenew: web?.renewing ?? false } : paid;
+    // RevenueCat reports a promotional grant as renewing for ever, so for those the app is shown the CMS "Renewing" switch (website and Podia
+    // members) or "ends" (a plain gift). A store subscription (App Store, Play Store) keeps RevenueCat's answer, even for a member who also has a website row.
+    const promo = !!paid && (paid.store === 'promotional' || (!paid.store && !!web));
+    const shown = paid && promo ? { ...paid, willRenew: web?.renewing ?? false } : paid;
     return { access, rev: u?.rev ?? 0, paid: shown ?? null };
   }
 

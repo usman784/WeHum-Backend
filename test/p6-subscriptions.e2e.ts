@@ -334,6 +334,32 @@ describe('P6 admin APIs', () => {
     expect((await http(app).patch(`/v1/admin/users/${plain.body.data.id}/membership`, { renewing: false }, { token: adminTok })).status).toBe(404);
   });
 
+  it('"renews" in the app: RevenueCat decides for store subscriptions; the CMS switch only for promotional (website / Podia) grants', async () => {
+    const appEnts = app.get(EntitlementService);
+    const id = (await http(app).post('/v1/admin/users', { email: `ren-${uuid().slice(-12)}@x.test`, password: 'longenough-1' }, { token: adminTok })).body.data.id as string;
+    // `rc` = what RevenueCat says; `web` = the CMS Renewing switch (undefined = no website membership)
+    const shows = async (store: string | null, rc: boolean, web?: boolean) => {
+      await q(`INSERT INTO entitlements (user_id, active, product_id, store, will_renew, expires_at) VALUES ($1, true, 'p', $2, $3, now() + interval '30 days')
+               ON CONFLICT (user_id) DO UPDATE SET store = $2, will_renew = $3, active = true, expires_at = now() + interval '30 days'`, [id, store, rc]);
+      await q(`DELETE FROM website_memberships WHERE user_id = $1`, [id]);
+      if (web !== undefined) await q(`INSERT INTO website_memberships (user_id, plan, started_at, ends_at, renewing) VALUES ($1, 'yearly', now(), now() + interval '30 days', $2)`, [id, web]);
+      return (await appEnts.view(id)).willRenew;
+    };
+    // App Store / Play Store: RevenueCat's answer, cancelled or not
+    expect(await shows('app_store', true)).toBe(true);
+    expect(await shows('play_store', false)).toBe(false);
+    // a Podia / website member who later subscribed in the store: the store subscription decides, not the old website switch
+    expect(await shows('app_store', true, false)).toBe(true);
+    expect(await shows('play_store', false, true)).toBe(false);
+    // promotional grant (website member, Podia buyer): the CMS switch, whatever RevenueCat says
+    expect(await shows('promotional', true, false)).toBe(false);
+    expect(await shows('promotional', true, true)).toBe(true);
+    // a plain gift (no website row) ends on its own
+    expect(await shows('promotional', true)).toBe(false);
+    // RevenueCat lost the subscription detail (no store) but the website row is there
+    expect(await shows(null, false, true)).toBe(true);
+  });
+
   it('end the Founding offer: owner/admin only, once, audited, offering switched', async () => {
     await q(`UPDATE offers SET open = true, closed_at = NULL WHERE id='founding'`);
     expect((await http(app).post('/v1/admin/offers/founding/close', {}, { token: editor })).status).toBe(403);
