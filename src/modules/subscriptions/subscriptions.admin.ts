@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Inject, Injectable, Param, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { and, desc, eq, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyReply } from 'fastify';
 import type Redis from 'ioredis';
 import { z } from 'zod';
@@ -8,7 +8,7 @@ import { AdminRoles } from '../../common/auth';
 import { AppError } from '../../common/errors';
 import { clampLimit, decodeCursor, encodeCursor } from '../../common/pagination';
 import { Zod } from '../../common/zod';
-import { entitlements, offers, subscriptionEvents, users, websiteMemberships } from '../../db/schema';
+import { entitlements, foundingGrants, offers, subscriptionEvents, users, websiteMemberships } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
 import { CONTENT_ROLES, MANAGER_ROLES } from '../admin-auth/rbac';
@@ -21,11 +21,13 @@ import { RevenueCatClient } from './revenuecat.client';
 import { env } from '../../config/env';
 import { AuthService } from '../auth/auth.service';
 import { toCsv } from '../users-admin/user-data.service';
+import { FOUNDING_TEMPLATE, parseFounding } from './founding.import';
 
 const Tabs = ['all', 'trial', 'annual', 'monthly', 'problem', 'cancelled'] as const;
 const MembersQuery = z.object({ tab: z.enum(Tabs).default('all'), ...cursorQuery });
 const EventsQuery = z.object(cursorQuery);
 const GiftDto = z.object({ days: z.number().int().min(1).max(365) }).strict();
+const FoundingCsvDto = z.object({ csv: z.string().min(1).max(500_000), skipInvalid: z.boolean().default(false) }).strict();
 const CreateMemberDto = z.object({
   email: z.string().email().max(254), password: z.string().min(8).max(128),
   firstName: z.string().trim().max(60).optional(), lastName: z.string().trim().max(60).optional(),
@@ -146,6 +148,34 @@ export class SubscriptionsAdminService {
     return this.summary().then((s) => s.founding);
   }
 
+  /** Podia buyers: what the file would do, without changing anything. */
+  async foundingPreview(csv: string) {
+    const { rows, fileError } = parseFounding(csv);
+    const ok = rows.filter((r) => r.status === 'ok');
+    const have = ok.length ? new Set((await this.db.select({ e: foundingGrants.email }).from(foundingGrants).where(inArray(foundingGrants.email, ok.map((r) => r.email)))).map((r) => r.e)) : new Set<string>();
+    const [cnt] = await this.db.select({ n: sql<number>`count(*)::int` }).from(foundingGrants);
+    const n = cnt?.n ?? 0;
+    return {
+      fileError, listed: n, valid: ok.length - have.size, alreadyListed: have.size,
+      duplicates: rows.filter((r) => r.status === 'duplicate').length, invalid: rows.filter((r) => r.status === 'invalid').length,
+      rows: rows.slice(0, 300).map((r) => (r.status === 'ok' && have.has(r.email) ? { ...r, status: 'listed' as const, error: 'Already on the list' } : r)),
+    };
+  }
+
+  async foundingImport(actor: Actor, csv: string, skipInvalid: boolean) {
+    const { rows, fileError } = parseFounding(csv);
+    if (fileError) throw new AppError('VALIDATION_FAILED', fileError);
+    const bad = rows.filter((r) => r.status === 'invalid').length;
+    if (bad && !skipInvalid) throw new AppError('VALIDATION_FAILED', `${bad} rows have errors. Fix them, or choose to import only the valid rows.`);
+    const ok = rows.filter((r) => r.status === 'ok');
+    if (!ok.length) throw new AppError('VALIDATION_FAILED', 'There are no valid buyers to import.');
+    const added = await this.writer.run(actor, { action: 'founding.import', type: 'config', id: 'founding-list' }, async (tx) => {
+      const ins = await tx.insert(foundingGrants).values(ok.map((r) => ({ email: r.email, name: r.name }))).onConflictDoNothing().returning({ e: foundingGrants.email });
+      return { result: ins.length, after: { added: ins.length, listed: ok.length, skipped: rows.length - ok.length } };
+    });
+    return { added, alreadyListed: ok.length - added, skipped: rows.length - ok.length };
+  }
+
   /**
    * Website buyers: an email + password account made by an admin, optionally with a monthly or yearly premium that runs
    * from the purchase day (`startDate`). A renewing one that started long ago is in a later term already: it runs to that term's end.
@@ -212,6 +242,10 @@ export class SubscriptionsAdminController {
   }
   @AdminRoles(...CONTENT_ROLES) @Get('subscriptions/members') members(@Query(new Zod(MembersQuery)) q: z.infer<typeof MembersQuery>) { return this.subs.members(q); }
   @AdminRoles(...CONTENT_ROLES) @Get('subscriptions/events') events(@Query(new Zod(EventsQuery)) q: z.infer<typeof EventsQuery>) { return this.subs.events(q); }
+  @AdminRoles(...MANAGER_ROLES) @Get('subscriptions/founding/template')
+  foundingTemplate(@Res() res: FastifyReply) { void res.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', 'attachment; filename="wehum-founding-buyers-template.csv"').send(FOUNDING_TEMPLATE); }
+  @AdminRoles(...MANAGER_ROLES) @HttpCode(200) @Post('subscriptions/founding/preview') foundingPreview(@Body(new Zod(FoundingCsvDto.pick({ csv: true }))) b: { csv: string }) { return this.subs.foundingPreview(b.csv); }
+  @AdminRoles(...MANAGER_ROLES) @HttpCode(200) @Post('subscriptions/founding/import') foundingImport(@CurrentActor() a: Actor, @Body(new Zod(FoundingCsvDto)) b: z.infer<typeof FoundingCsvDto>) { return this.subs.foundingImport(a, b.csv, b.skipInvalid); }
   @AdminRoles(...MANAGER_ROLES) @HttpCode(200) @Post('offers/founding/close') close(@CurrentActor() a: Actor) { return this.subs.closeFounding(a); }
   @AdminRoles(...MANAGER_ROLES) @HttpCode(201) @Post('users') createMember(@CurrentActor() a: Actor, @Body(new Zod(CreateMemberDto)) b: z.infer<typeof CreateMemberDto>) { return this.subs.createMember(a, b); }
   @AdminRoles(...MANAGER_ROLES) @Patch('users/:id/membership') membership(@CurrentActor() a: Actor, @Param('id', IdP) id: string, @Body(new Zod(MembershipDto)) b: z.infer<typeof MembershipDto>) { return this.subs.setRenewing(a, id, b.renewing); }

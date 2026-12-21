@@ -67,10 +67,45 @@ describe('Founding term', () => {
 
 describe('Founding CSV import', () => {
   it('lower-cases, trims, drops bad rows and duplicates, and is safe to run twice', async () => {
-    expect(await importFounding(CSV, process.env.DATABASE_URL)).toEqual({ listed: 2, added: 2, skipped: 1 });
-    expect(await importFounding(CSV, process.env.DATABASE_URL)).toEqual({ listed: 2, added: 0, skipped: 1 });
+    expect(await importFounding(CSV, process.env.DATABASE_URL)).toEqual({ listed: 2, added: 2, skipped: 2 });
+    expect(await importFounding(CSV, process.env.DATABASE_URL)).toEqual({ listed: 2, added: 0, skipped: 2 });
     expect((await q<{ email: string }>(`SELECT email FROM founding_grants ORDER BY email`)).map((r) => r.email)).toEqual(['adam.haraz@gmail.com', 'jane@example.com']);
     await expect(importFounding('Name\nx\n', process.env.DATABASE_URL)).rejects.toThrow(/Email/);
+  });
+});
+
+describe('Founding CSV import from the CMS', () => {
+  const F = '/v1/admin/subscriptions/founding';
+  it('serves a template, previews without saving, refuses bad files, and imports only what is valid', async () => {
+    await q(`TRUNCATE founding_grants`);
+    const tok = await adminToken(app, await makeAdmin(db, 'owner'));
+    const tpl = await http(app).get(`${F}/template`, { token: tok });
+    expect(tpl.status).toBe(200);
+    expect(String(tpl.text ?? tpl.body)).toMatch(/^Name,Email/);
+
+    const pre = (await http(app).post(`${F}/preview`, { csv: CSV }, { token: tok })).body.data;
+    expect(pre).toMatchObject({ fileError: null, valid: 2, invalid: 1, duplicates: 1, alreadyListed: 0 });
+    expect(await q(`SELECT 1 FROM founding_grants`)).toHaveLength(0); // preview saves nothing
+
+    for (const csv of ['', 'Name\nx\n', 'Name,Email\n']) {
+      expect((await http(app).post(`${F}/preview`, { csv: csv || ' ' }, { token: tok })).body.data.fileError).toBeTruthy();
+    }
+    const refused = await http(app).post(`${F}/import`, { csv: CSV }, { token: tok });
+    expect(refused.status).toBe(400); // a bad row blocks the import unless the admin chooses to skip it
+    expect(await q(`SELECT 1 FROM founding_grants`)).toHaveLength(0);
+
+    const done = await http(app).post(`${F}/import`, { csv: CSV, skipInvalid: true }, { token: tok });
+    expect(done.status).toBe(200);
+    expect(done.body.data).toEqual({ added: 2, alreadyListed: 0, skipped: 2 });
+    const again = (await http(app).post(`${F}/import`, { csv: CSV, skipInvalid: true }, { token: tok })).body.data;
+    expect(again).toMatchObject({ added: 0, alreadyListed: 2 });
+    expect((await http(app).post(`${F}/preview`, { csv: CSV }, { token: tok })).body.data).toMatchObject({ valid: 0, alreadyListed: 2, listed: 2 });
+    expect((await q(`SELECT 1 FROM audit_log WHERE action = 'founding.import'`)).length).toBeGreaterThan(0);
+  });
+  it('is for managers only', async () => {
+    const editor = await adminToken(app, await makeAdmin(db, 'editor'));
+    expect((await http(app).post(`${F}/import`, { csv: CSV, skipInvalid: true }, { token: editor })).status).toBe(403);
+    expect((await http(app).get(`${F}/template`, { token: editor })).status).toBe(403);
   });
 });
 

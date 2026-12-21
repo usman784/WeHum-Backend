@@ -1587,3 +1587,8 @@ Full design: workspace `roadmap/2026-12-03-bug-reporting-implementation.md`.
 - **Security fixes found in review:** `verifyEmail` now verifies only the token's own account (not deleted ones); a magic link that verifies a never-confirmed account wipes its password and signs it out (pre-hijack of a buyer's address).
 - **Known limits:** premium starts at the buyer's first sign-in (RevenueCat promotional grants have no start date), so a pre-release build shows it early. Emails must match exactly (Apple "hide my email" and plus-addresses do not).
 - Tests: `test/p21-founding.e2e.ts` 8/8; `p1-auth`, `p6-subscriptions`, `p16-beta` still green (59 total). CMS `settings.test.tsx` 15/15, lint and typecheck clean.
+
+### Founding import from the CMS (2026-12-21)
+- `GET subscriptions/founding/template`, `POST subscriptions/founding/preview` (saves nothing), `POST subscriptions/founding/import` (`skipInvalid`), owner/admin only, audited (`founding.import`). Parser: `founding.import.ts` (header needs `Email`, `Name` optional, max 5000 rows; bad rows block the import unless skipped; duplicates and already-listed rows are skipped). The `founding:import` script uses the same parser.
+- CMS: Subscriptions → "Import founding buyers" (file picker, template download, preview, "import only the valid rows").
+- Plans table excludes promotional grants; members carry a `website` flag; the push `founding` audience includes Podia buyers.
