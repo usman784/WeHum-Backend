@@ -191,16 +191,24 @@ describe('2–5, 9 · premium grant, removal, expiry, missed events', () => {
     expect(r1.of('entitlement:changed')).toHaveLength(0);
   });
 
-  it('removing beta access keeps a genuine paid subscription', async () => {
+  it('removing access on a test account also ends a store/sandbox purchase it made, and shows the counts', async () => {
     const id = await idOf('gran003');
-    await q(`INSERT INTO entitlements (user_id, active, product_id, store, period_type, expires_at, will_renew) VALUES ($1, true, 'wehum_annual', 'app_store', 'normal', now() + interval '300 days', true)`, [id]);
+    await q(`INSERT INTO entitlements (user_id, active, product_id, store, period_type, expires_at, will_renew) VALUES ($1, true, 'wehum_annual', 'app_store', 'normal', NULL, true)`, [id]);
     await act(id, 'grant', { days: 5 });
     expect((await ent().view(id)).source).toBe('paid+beta');
+    expect((await A(owner).get('/v1/admin/beta/summary')).body.data.paid).toBeGreaterThanOrEqual(1);
     const rm = await act(id, 'remove');
-    expect(rm.body.data).toMatchObject({ active: true, source: 'paid', productId: 'wehum_annual' });
-    expect(await ent().isActive(id)).toBe(true);
-    expect((await q(`SELECT active FROM entitlements WHERE user_id = $1`, [id]))[0]!.active).toBe(true); // the paid row was never touched
-    expect((await A(owner).get('/v1/admin/beta/users?q=gran003')).body.data[0].access.source).toBe('paid');
+    expect(rm.body.data).toMatchObject({ active: false });
+    expect(await ent().isActive(id)).toBe(false);
+    expect((await q(`SELECT active, will_renew FROM entitlements WHERE user_id = $1`, [id]))[0]).toMatchObject({ active: false, will_renew: false });
+    expect((await A(owner).get('/v1/admin/beta/users?q=gran003')).body.data[0].access.source).toBe('none');
+  });
+
+  it('a test account with a paid store purchase can be deleted', async () => {
+    const id = await idOf('gran003');
+    await q(`INSERT INTO entitlements (user_id, active, product_id, store, period_type, expires_at, will_renew) VALUES ($1, true, 'wehum_annual', 'app_store', 'normal', NULL, true) ON CONFLICT (user_id) DO UPDATE SET active = true, will_renew = true`, [id]);
+    const rv = await A(owner).post('/v1/admin/beta/bulk/review', { selection: { ids: [id] } });
+    expect(rv.body.data).toMatchObject({ count: 1, blocked: [] });
   });
 
   it('expiry is enforced by the server even when no event or webhook arrives, and announced once', async () => {
@@ -314,25 +322,25 @@ describe('7–8 · deletion', () => {
     expect((await A(owner).get(`/v1/admin/beta/users?q=${regular.me.id}`)).body.data).toHaveLength(0);
     expect((await http(app).request('DELETE', `/v1/admin/users/${ids[0]}`, { token: owner, body: { confirm: `dele001@${DOMAIN}` } })).status).toBe(422); // the regular route refuses test accounts
 
-    await q(`INSERT INTO entitlements (user_id, active, product_id, store, period_type, expires_at, will_renew) VALUES ($1, true, 'wehum_annual', 'app_store', 'normal', now() + interval '200 days', true)`, [ids[3]]);
-    const review = await A(owner).post('/v1/admin/beta/bulk/review', { selection: { all: true, filter: { batchId } } });
-    expect(review.body.data).toMatchObject({ count: 3, selected: 4, phrase: 'DELETE Round to delete', groups: [{ name: 'Round to delete', count: 3 }] });
-    expect(review.body.data.blocked).toEqual([expect.objectContaining({ login: 'dele004' })]);
+    const three = { ids: ids.slice(0, 3) }; // dele004 stays out of this deletion
+    const review = await A(owner).post('/v1/admin/beta/bulk/review', { selection: three });
+    expect(review.body.data).toMatchObject({ count: 3, selected: 3, phrase: 'DELETE Round to delete', groups: [{ name: 'Round to delete', count: 3 }] });
+    expect(review.body.data.blocked).toEqual([]);
 
     const s1 = await member('dele001');
     await member('dele002');
     const phone = track(await mustConnect(pod.url, '/live', { token: s1.accessToken }));
     const rec = recorder(phone, 'force:logout');
 
-    const sel = { all: true, filter: { batchId } };
+    const sel = three;
     expect((await A(owner).post('/v1/admin/beta/bulk', { action: 'delete', selection: sel, params: { confirm: 'delete round to delete' } })).status).toBe(400); // exact phrase
     expect((await A(editor).post('/v1/admin/beta/bulk', { action: 'delete', selection: sel, params: { confirm: 'DELETE Round to delete' } })).status).toBe(403);
     expect((await A(owner).post('/v1/admin/beta/bulk', { action: 'delete', selection: sel, expectedCount: 9, params: { confirm: 'DELETE Round to delete' } })).status).toBe(422); // the selection moved
 
-    const go = await A(owner).post('/v1/admin/beta/bulk', { action: 'delete', selection: sel, expectedCount: 4, params: { confirm: 'DELETE Round to delete' } });
+    const go = await A(owner).post('/v1/admin/beta/bulk', { action: 'delete', selection: sel, expectedCount: 3, params: { confirm: 'DELETE Round to delete' } });
     expect(go.status).toBe(202);
     expect(go.body.data.count).toBe(3);
-    expect(go.body.data.skipped).toEqual([expect.objectContaining({ login: 'dele004' })]);
+    expect(go.body.data.skipped).toEqual([]);
     const jobId = go.body.data.jobId as string;
 
     // access is blocked before the cleanup job has even started

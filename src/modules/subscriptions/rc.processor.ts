@@ -14,6 +14,8 @@ import { RevenueCatClient } from './revenuecat.client';
 
 export const FOUNDING_PRODUCT = 'wehum_annual_founding';
 const uuid = z.string().uuid();
+/** How long a purchase made by a beta test account lasts when the store gives no end date. */
+const TEST_PURCHASE_DAYS = 7;
 
 const STORE = { APP_STORE: 'app_store', MAC_APP_STORE: 'app_store', PLAY_STORE: 'play_store', PROMOTIONAL: 'promotional', STRIPE: 'stripe' } as const;
 const PERIOD = { TRIAL: 'trial', NORMAL: 'normal', INTRO: 'intro', PROMOTIONAL: 'promotional' } as const;
@@ -91,7 +93,12 @@ export class RcProcessor {
       const eventAt = new Date(e.event_timestamp_ms);
       if (cur?.lastEventAt && eventAt < cur.lastEventAt) return 'skipped' as const; // out of order: a newer event was applied already
 
-      const expiresAt = e.expiration_at_ms ? new Date(e.expiration_at_ms) : null;
+      let expiresAt = e.expiration_at_ms ? new Date(e.expiration_at_ms) : null;
+      // a beta tester's own purchase never runs open-ended: it gets a fixed end (TEST_PURCHASE_DAYS) so it cannot get stuck on Paid
+      if (!expiresAt && GRANTING.has(e.type)) {
+        const [t] = await tx.select({ test: users.isTestAccount }).from(users).where(eq(users.id, userId));
+        if (t?.test) expiresAt = new Date(eventAt.getTime() + TEST_PURCHASE_DAYS * 86_400_000);
+      }
       const patch: Partial<typeof entitlements.$inferInsert> = { lastEventAt: eventAt, updatedAt: new Date() };
       const product = e.product_id ?? cur?.productId ?? null;
       if (GRANTING.has(e.type)) {

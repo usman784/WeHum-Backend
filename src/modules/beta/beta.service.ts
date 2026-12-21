@@ -8,7 +8,7 @@ import { AppError } from '../../common/errors';
 import { clampLimit, decodeCursor, encodeCursor } from '../../common/pagination';
 import { env } from '../../config/env';
 import {
-  authIdentities, betaBatches, betaDeletions, betaGrants, betaOps, deletedIdentities, jobs, outboxEvents, refreshTokens, savedMessages, seedFixtures, userStats, users,
+  authIdentities, betaBatches, betaDeletions, betaGrants, betaOps, deletedIdentities, entitlements, jobs, outboxEvents, refreshTokens, savedMessages, seedFixtures, userStats, users,
 } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { K, REDIS } from '../../infra/redis';
@@ -457,16 +457,20 @@ export class BetaService {
     return this.grant(actor, userId, new Date(base + days * 86_400_000), 'beta.extend');
   }
 
-  /** Ends the beta grant only. Paid and support-gift access are not stored here and are never touched. */
+  /** Ends all paid-type access of a test account: the beta grant and any store/sandbox purchase it made while testing (real members are never reachable here: `scoped` only finds test accounts). */
   async remove(actor: Actor, userId: string) {
     return this.writer.run(actor, { action: 'beta.remove', type: 'user', id: userId, invalidate: [K.entitlement(userId)] }, async (tx) => {
       await this.lock(tx, `user:${userId}`);
       await this.scoped(tx, userId);
       const [prev] = await tx.select().from(betaGrants).where(eq(betaGrants.userId, userId));
-      if (!prev || prev.revokedAt) return { result: await this.ent.view(userId, tx), after: { unchanged: true } };
-      await tx.update(betaGrants).set({ revokedAt: new Date(), updatedAt: new Date() }).where(eq(betaGrants.userId, userId));
+      const [paid] = await tx.select().from(entitlements).where(eq(entitlements.userId, userId));
+      const hadBeta = !!prev && !prev.revokedAt;
+      const hadPaid = !!paid && (paid.active || paid.willRenew);
+      if (!hadBeta && !hadPaid) return { result: await this.ent.view(userId, tx), after: { unchanged: true } };
+      if (hadBeta) await tx.update(betaGrants).set({ revokedAt: new Date(), updatedAt: new Date() }).where(eq(betaGrants.userId, userId));
+      if (hadPaid) await tx.update(entitlements).set({ active: false, willRenew: false, expiresAt: new Date(), updatedAt: new Date() }).where(eq(entitlements.userId, userId));
       const ev = await this.ent.nextEvent(tx, userId);
-      return { result: ev.payload.entitlement, before: { betaExpiresAt: prev.expiresAt }, after: { betaExpiresAt: null }, events: [ev] };
+      return { result: ev.payload.entitlement, before: { betaExpiresAt: hadBeta ? prev!.expiresAt : null, paid: hadPaid }, after: { betaExpiresAt: null, paid: false }, events: [ev] };
     });
   }
 
@@ -569,7 +573,7 @@ export class BetaService {
   /** The exact scope shown before anything is deleted: who goes, who is protected and why, and the phrase to type. */
   async reviewDelete(ids: string[]) {
     const rows = (await this.db.execute<Record<string, any>>(sql`select u.id, u.username, u.beta_batch_id, b.name as batch_name, u.is_test_account,
-        coalesce(e.product_id is not null and e.store is not null and e.store <> 'promotional' and (e.active or e.will_renew), false) as paid
+        false as paid
       from users u left join entitlements e on e.user_id = u.id left join beta_batches b on b.id = u.beta_batch_id where u.id = ANY(${`{${ids.join(',')}}`}::uuid[]) and u.deleted_at is null`)).rows; // eslint-disable-line @typescript-eslint/no-explicit-any
     const blocked = rows.filter((r) => !r.is_test_account || r.paid).map((r) => ({ id: r.id as string, login: (r.is_test_account ? r.username : null) as string | null, reason: !r.is_test_account ? 'Not a beta test account' : 'Has a paid store subscription: review billing first (deleting the account does not cancel it)' }));
     const bad = new Set(blocked.map((b) => b.id));
