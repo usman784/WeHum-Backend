@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { eq, sql } from 'drizzle-orm';
 import type Redis from 'ioredis';
-import { betaGrants, entitlements, users } from '../../db/schema';
+import { betaGrants, entitlements, users, websiteMemberships } from '../../db/schema';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { RealtimeBus } from '../../infra/realtime-bus';
 import { K, REDIS } from '../../infra/redis';
@@ -17,13 +17,16 @@ export class EntitlementService {
 
   /** Paid entitlement + beta grant + account state, merged. Pass a transaction to read what that transaction just wrote. */
   async access(userId: string, db: DB | Tx = this.db): Promise<{ access: Access; rev: number; paid: typeof entitlements.$inferSelect | null }> {
-    const [[u], [paid], [grant]] = await Promise.all([
+    const [[u], [paid], [grant], [web]] = await Promise.all([
       db.select({ s: users.suspendedAt, d: users.deletingAt, del: users.deletedAt, rev: users.accessRev }).from(users).where(eq(users.id, userId)),
       db.select().from(entitlements).where(eq(entitlements.userId, userId)),
       db.select().from(betaGrants).where(eq(betaGrants.userId, userId)),
+      db.select({ renewing: websiteMemberships.renewing }).from(websiteMemberships).where(eq(websiteMemberships.userId, userId)),
     ]);
     const access = resolveAccess(paid, grant, { suspended: !!u?.s, deleting: !!u?.d || !!u?.del || !u });
-    return { access, rev: u?.rev ?? 0, paid: paid ?? null };
+    // RevenueCat reports a promotional grant as renewing for ever. Shown to the app: the CMS "Renewing" switch for website and Podia members, never for a plain gift
+    const shown = paid && (web || paid.store === 'promotional') ? { ...paid, willRenew: web?.renewing ?? false } : paid;
+    return { access, rev: u?.rev ?? 0, paid: shown ?? null };
   }
 
   async isActive(userId: string): Promise<boolean> {

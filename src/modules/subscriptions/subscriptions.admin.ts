@@ -20,6 +20,7 @@ import { DAY, PLAN_DAYS, termEnd } from './website-renewal';
 import { RevenueCatClient } from './revenuecat.client';
 import { env } from '../../config/env';
 import { AuthService } from '../auth/auth.service';
+import { EntitlementService } from '../entitlements/entitlement.service';
 import { toCsv } from '../users-admin/user-data.service';
 import { FOUNDING_TEMPLATE, parseFounding } from './founding.import';
 
@@ -48,7 +49,7 @@ const live = sql`${entitlements.active} and (${entitlements.expiresAt} is null o
 
 @Injectable()
 export class SubscriptionsAdminService {
-  constructor(@Inject(DRIZZLE) private readonly db: DB, @Inject(REDIS) private readonly redis: Redis, private readonly writer: AdminWriter, private readonly rc: RevenueCatClient, private readonly proc: RcProcessor, private readonly auth: AuthService) {}
+  constructor(@Inject(DRIZZLE) private readonly db: DB, @Inject(REDIS) private readonly redis: Redis, private readonly writer: AdminWriter, private readonly rc: RevenueCatClient, private readonly proc: RcProcessor, private readonly auth: AuthService, private readonly ents: EntitlementService) {}
 
   /** KPIs of the Subscriptions screen. Money is from the events' own USD price (spec §8.4), never invented. */
   async summary() {
@@ -213,6 +214,7 @@ export class SubscriptionsAdminService {
       const r = await tx.update(websiteMemberships).set({ renewing, updatedAt: new Date() }).where(eq(websiteMemberships.userId, userId)).returning();
       return { result: r, before: { renewing: w.renewing }, after: { renewing } };
     });
+    await this.ents.publish(userId).catch(() => null); // the app's Membership screen ("Renews on" / "Ends on") follows the switch live; the change itself is saved
     return websiteView(after!);
   }
 

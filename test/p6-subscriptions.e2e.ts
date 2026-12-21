@@ -302,6 +302,11 @@ describe('P6 admin APIs', () => {
     expect(r.body.data.website).toMatchObject({ plan: 'monthly', renewing: true, startedAt: `${start}T00:00:00.000Z` });
     const detail = (await http(app).get(`/v1/admin/users/${id}`, { token: adminTok })).body.data.membership;
     expect(detail).toMatchObject({ label: 'Monthly · website', status: 'active', willRenew: true, website: { plan: 'monthly', renewing: true } });
+    // what the app shows follows the CMS "Renewing" switch (RevenueCat says a promotional grant "renews" forever), and the switch is pushed live
+    const appEnts = app.get(EntitlementService);
+    const seen: { topic: string; payload: any }[] = []; // eslint-disable-line @typescript-eslint/no-explicit-any
+    await app.get(RealtimeBus).subscribe((e) => seen.push(e as never));
+    expect((await appEnts.view(id)).willRenew).toBe(true);
 
     // the hourly job: not due yet; due a day before the end -> one more 31-day term, once
     const renew = app.get(WebsiteRenewal);
@@ -317,6 +322,9 @@ describe('P6 admin APIs', () => {
     expect(off.status).toBe(200);
     expect(off.body.data).toMatchObject({ renewing: false });
     expect((await http(app).get(`/v1/admin/users/${id}`, { token: adminTok })).body.data.membership).toMatchObject({ status: 'cancelling', willRenew: false });
+    expect((await appEnts.view(id)).willRenew).toBe(false);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen.filter((x) => x.topic === 'entitlement:changed' && x.payload.userId === id).at(-1)!.payload.entitlement).toMatchObject({ willRenew: false, active: true });
     rcCalls.length = 0;
     expect(await renew.run(end + 31 * DAY - 3_600_000)).toEqual({ due: 0, renewed: 0 });
     expect(grants()).toEqual([]);
