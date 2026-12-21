@@ -196,6 +196,20 @@ describe('P3 media upload → processing → ready', () => {
     expect(item.cover.url).toContain(`media/${cover.id}/v1/1200.webp`);
     expect(item.cover.blurhash).toEqual(expect.any(String));
   });
+
+  it('a teacher photo uploaded in the CMS is what the app gets (catalog, teacher and session detail)', async () => {
+    const photo = await upload('image', 'image/png', await sharp({ create: { width: 100, height: 100, channels: 3, background: '#432' } }).png().toBuffer(), 'face.png');
+    await settle();
+    const t = (await A.post('/v1/admin/teachers', { name: 'Photo Teacher', photoMediaId: photo.id }, editor)).body.data;
+    const s = (await A.post('/v1/admin/sessions', { title: 'With Photo Teacher', type: 'youtube', access: 'free', youtubeId: 'dQw4w9WgXcQ', teacherId: t.id, durationSec: 60 }, editor)).body.data;
+    expect((await A.post(`/v1/admin/sessions/${s.id}/publish`, {}, editor)).status).toBe(200);
+    const g = await guest(app);
+    const want = `media/${photo.id}/v1/1200.webp`;
+    const cat = await http(app).get('/v1/catalog', { token: g.accessToken });
+    expect(cat.body.data.teachers.find((x: { id: string }) => x.id === t.id).photoUrl).toContain(want);
+    expect((await http(app).get(`/v1/teachers/${t.id}`, { token: g.accessToken })).body.data.photoUrl).toContain(want);
+    expect((await http(app).get(`/v1/sessions/${s.id}`, { token: g.accessToken })).body.data.teacher.photoUrl).toContain(want);
+  });
 });
 
 describe('P3 media upload rules', () => {

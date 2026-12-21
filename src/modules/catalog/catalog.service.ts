@@ -59,7 +59,7 @@ export class CatalogService {
       this.db.select().from(soundBlocks).where(eq(soundBlocks.visible, true)).orderBy(asc(soundBlocks.kind), asc(soundBlocks.order), asc(soundBlocks.id)),
       this.config.value<Record<string, unknown>>('sos'),
     ]);
-    const covers = await coverMap(this.db, [...se.map((s) => s.coverMediaId), ...pr.map((p) => p.coverMediaId)]);
+    const covers = await coverMap(this.db, [...se.map((s) => s.coverMediaId), ...pr.map((p) => p.coverMediaId), ...te.map((t) => t.photoMediaId)]);
     const mediaIds = se.map((s) => s.mediaId).filter((i): i is string => !!i);
     const sizes = new Map<string, number>(mediaIds.length ? (await this.db.select({ id: mediaAssets.id, bytes: mediaAssets.bytes }).from(mediaAssets).where(inArray(mediaAssets.id, mediaIds))).map((r) => [r.id, r.bytes] as [string, number]) : []);
     const liveIds = new Set(se.map((s) => s.id));
@@ -70,7 +70,7 @@ export class CatalogService {
     return {
       version,
       themes: th.map((t) => ({ id: t.id, slug: t.slug, name: t.name, subtitle: t.subtitle, description: t.description, iconKey: t.iconKey, order: t.order })),
-      teachers: te.map((t) => this.teacher(t)),
+      teachers: te.map((t) => this.teacher(t, covers)),
       sessions: library.map((s) => toSessionSummary(s, this.cdn, covers, sizes)),
       programs: pr.map((p) => ({
         id: p.id, slug: p.slug, title: p.title, description: p.description, access: p.access, unlockRule: p.unlockRule,
@@ -87,9 +87,10 @@ export class CatalogService {
     return rows.map((d) => ({ id: d.id, firstName: d.firstName, country: d.country, text: d.text, holdingCount: d.holdingCount, createdAt: d.createdAt.toISOString() }));
   }
 
-  private teacher(t: typeof teachers.$inferSelect) {
+  /** The photo uploaded in the CMS (photoMediaId) wins over a pasted photoUrl, as covers do. */
+  private teacher(t: typeof teachers.$inferSelect, covers: Awaited<ReturnType<typeof coverMap>>) {
     return {
-      id: t.id, name: t.name, role: t.role, specialty: t.specialty, bio: t.bio, quote: t.quote, photoUrl: this.cdn.publicUrl(t.photoUrl),
+      id: t.id, name: t.name, role: t.role, specialty: t.specialty, bio: t.bio, quote: t.quote, photoUrl: toCover(this.cdn, covers, t.photoMediaId, t.photoUrl)?.url ?? null,
       youtubeUrl: t.youtubeUrl, instagramUrl: t.instagramUrl, websiteUrl: t.websiteUrl,
     };
   }
@@ -125,12 +126,12 @@ export class CatalogService {
     const base = await this.cache.getOrSet(`session:v${version}:${id}`, 600, async () => {
       const [s] = await this.db.select().from(sessions).where(and(eq(sessions.id, id), sessionVisible()));
       if (!s) return null;
-      const [covers, theme, teacher] = await Promise.all([
-        coverMap(this.db, [s.coverMediaId]),
+      const [theme, teacher] = await Promise.all([
         s.themeId ? this.db.select({ id: themes.id, name: themes.name, slug: themes.slug }).from(themes).where(eq(themes.id, s.themeId)).then((r) => r[0] ?? null) : null,
         s.teacherId ? this.db.select().from(teachers).where(eq(teachers.id, s.teacherId)).then((r) => r[0] ?? null) : null,
       ]);
-      return { ...toSessionSummary(s, this.cdn, covers), isSos: s.isSos, theme, teacher: teacher ? this.teacher(teacher) : null };
+      const covers = await coverMap(this.db, [s.coverMediaId, teacher?.photoMediaId ?? null]);
+      return { ...toSessionSummary(s, this.cdn, covers), isSos: s.isSos, theme, teacher: teacher ? this.teacher(teacher, covers) : null };
     });
     if (!base) throw new AppError('NOT_FOUND', 'Meditation not found');
     return { ...base, practicedToday: await this.motd.practicedTodaySession(id), dedications: { preview: await this.cache.getOrSet(`dedications:${id}:p1`, 10, () => this.dedicationPreview(id)) } };
@@ -160,8 +161,8 @@ export class CatalogService {
       const [t] = await this.db.select().from(teachers).where(and(eq(teachers.id, id), eq(teachers.visible, true)));
       if (!t) return null;
       const ss = await this.db.select().from(sessions).where(and(eq(sessions.teacherId, id), eq(sessions.isSos, false), sessionVisible())).orderBy(desc(sessions.publishAt), asc(sessions.id));
-      const covers = await coverMap(this.db, ss.map((s) => s.coverMediaId));
-      return { ...this.teacher(t), sessions: ss.map((s) => toSessionSummary(s, this.cdn, covers)) };
+      const covers = await coverMap(this.db, [t.photoMediaId, ...ss.map((s) => s.coverMediaId)]);
+      return { ...this.teacher(t, covers), sessions: ss.map((s) => toSessionSummary(s, this.cdn, covers)) };
     });
     if (!out) throw new AppError('NOT_FOUND', 'Teacher not found');
     return out;

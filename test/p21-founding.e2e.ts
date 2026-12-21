@@ -143,3 +143,21 @@ describe('Founding grant at sign-in', () => {
     expect(again.body.data.me.entitlement).toMatchObject({ active: true, expiresAt: '2028-02-01T00:00:00.000Z' });
   });
 });
+
+describe('Founding members across the CMS', () => {
+  it('Subscriptions: no fake plan with a trial for the grant, the member is labelled website; Push: the founding audience includes Podia founders', async () => {
+    await setReleaseDate('2027-01-01');
+    const tok = await adminToken(app, await makeAdmin(db, 'owner'));
+    const [jane] = await q<{ id: string }>(`SELECT id FROM users WHERE email='jane@example.com'`);
+    await q(`UPDATE devices SET push_token='tok-jane-founding' WHERE id = (SELECT id FROM devices WHERE user_id=$1 LIMIT 1)`, [jane!.id]);
+    await q(`UPDATE entitlements SET expires_at='2028-02-01', active=true WHERE user_id=$1`, [jane!.id]);
+
+    const sum = (await http(app).get('/v1/admin/subscriptions/summary', { token: tok })).body.data;
+    expect(sum.plans.map((p: { productId: string }) => p.productId)).not.toContain('rc_promo_premium'); // a promotional grant is not a plan, and has no trial
+    const members = (await http(app).get('/v1/admin/subscriptions/members?tab=annual', { token: tok })).body.data as { userId: string; website: boolean }[];
+    expect(members.find((m) => m.userId === jane!.id)).toMatchObject({ website: true });
+
+    expect((await http(app).get('/v1/admin/notifications/audience?audience=founding', { token: tok })).body.data.targeted).toBe(1);
+    expect((await http(app).get('/v1/admin/notifications/audience?audience=trial', { token: tok })).body.data.targeted).toBe(0); // never a trial
+  });
+});

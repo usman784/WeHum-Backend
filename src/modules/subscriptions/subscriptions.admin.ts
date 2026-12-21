@@ -39,6 +39,8 @@ const MembershipDto = z.object({ renewing: z.boolean() }).strict();
 const websiteView = (w: typeof websiteMemberships.$inferSelect) => ({ plan: w.plan, startedAt: w.startedAt, endsAt: w.endsAt, renewing: w.renewing });
 const IdP = new Zod(IdParam);
 
+/** Added from the website (CMS "Add member") or a Podia founding buyer: shown as "Website", not "Gift". */
+const WEBSITE_MEMBER = sql<boolean>`(exists (select 1 from website_memberships w where w.user_id = ${entitlements.userId}) or exists (select 1 from founding_grants g where g.email = lower(${users.email})))`;
 const isMonthly = sql`${entitlements.productId} ilike '%monthly%'`;
 const live = sql`${entitlements.active} and (${entitlements.expiresAt} is null or ${entitlements.expiresAt} > now())`;
 
@@ -63,7 +65,7 @@ export class SubscriptionsAdminService {
         SELECT count(DISTINCT t.user_id)::int AS started,
                count(DISTINCT t.user_id) FILTER (WHERE EXISTS (SELECT 1 FROM subscription_events c WHERE c.user_id = t.user_id AND c.type = 'RENEWAL' AND c.period_type = 'normal' AND c.event_at > t.event_at))::int AS converted
         FROM subscription_events t WHERE t.type = 'INITIAL_PURCHASE' AND t.period_type = 'trial' AND t.event_at > now() - interval '30 days'`),
-      this.db.select({ product: entitlements.productId, n: sql<number>`count(*) filter (where ${live})::int` }).from(entitlements).where(sql`${entitlements.productId} is not null`).groupBy(entitlements.productId),
+      this.db.select({ product: entitlements.productId, n: sql<number>`count(*) filter (where ${live})::int` }).from(entitlements).where(sql`${entitlements.productId} is not null and ${entitlements.store} is distinct from 'promotional'`).groupBy(entitlements.productId),
     ]);
     const price = new Map(prices.rows.map((p) => [p.product, Number(p.price)]));
     // MRR = active monthly + annual ÷ 12, with the latest USD price RevenueCat reported for each product (trials are not revenue yet)
@@ -105,13 +107,13 @@ export class SubscriptionsAdminService {
     const conds = this.tabConds(q.tab);
     const c = decodeCursor(q.cursor);
     if (c) conds.push(or(lt(entitlements.updatedAt, new Date(String(c.k))), and(eq(entitlements.updatedAt, new Date(String(c.k))), lt(entitlements.userId, c.id)))!);
-    const rows = await this.db.select({ e: entitlements, name: users.firstName, email: users.email, country: users.country }).from(entitlements)
+    const rows = await this.db.select({ e: entitlements, name: users.firstName, email: users.email, country: users.country, website: WEBSITE_MEMBER }).from(entitlements)
       .innerJoin(users, eq(users.id, entitlements.userId)).where(and(...conds)).orderBy(desc(entitlements.updatedAt), desc(entitlements.userId)).limit(limit + 1);
     const page = rows.slice(0, limit);
     return {
       data: page.map((r) => ({
         userId: r.e.userId, name: r.name, email: r.email, country: r.country, productId: r.e.productId, periodType: r.e.periodType, store: r.e.store,
-        active: paidLive(r.e), startedAt: r.e.startedAt, expiresAt: r.e.expiresAt, willRenew: r.e.willRenew, billingIssue: r.e.billingIssue, isFounding: r.e.isFounding,
+        active: paidLive(r.e), startedAt: r.e.startedAt, expiresAt: r.e.expiresAt, willRenew: r.e.willRenew, billingIssue: r.e.billingIssue, isFounding: r.e.isFounding, website: r.website,
       })),
       meta: { nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.e.updatedAt.toISOString(), page.at(-1)!.e.userId) : null },
     };
