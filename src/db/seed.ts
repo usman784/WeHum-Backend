@@ -144,7 +144,7 @@ export async function seed(url?: string) {
       await db.insert(s.soundBlocks).values({ id: uuid(), kind, name, bellRole, durationSec: dur, loopable: loop, mediaId: await media('audio', name, dur), order: i, loudnessLufs: '-16.20' });
     }
     const program = uuid();
-    await db.insert(s.programs).values({ id: program, slug: '7-days-of-calm', title: '7 Days of Calm', description: 'A gentle week to build the habit.', access: 'premium', status: 'live', coverUrl: 'img/lake.jpg' });
+    await db.insert(s.programs).values({ id: program, slug: '7-days-of-calm', title: '7 Days of Calm', description: 'A gentle week to build the habit.', access: 'premium', status: 'draft', coverUrl: 'img/lake.jpg' });
     for (let d = 1; d <= 7; d++) await db.insert(s.programDays).values({ programId: program, day: d, sessionId: sessionIds[(d * 2) % sessionIds.length]! });
 
     const today = new Date();

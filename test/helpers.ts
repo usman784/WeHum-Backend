@@ -14,6 +14,10 @@ export async function resetTestDb() {
   await c.end();
   await runMigrations(url);
   await seed(url);
+  const c2 = new Client({ connectionString: url }); // the seeded program is a draft (Programs are not launched); program tests need it live
+  await c2.connect();
+  await c2.query(`UPDATE programs SET status='live'`);
+  await c2.end();
   const r = new Redis(process.env.REDIS_URL!);
   await r.flushdb();
   await r.quit();
