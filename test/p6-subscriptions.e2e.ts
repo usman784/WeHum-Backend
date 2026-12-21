@@ -87,6 +87,18 @@ describe('P6 webhook', () => {
     expect((await http(app).post('/webhooks/revenuecat', { nope: true }, { headers: H })).status).toBe(400);
   });
 
+  it('a purchase by a beta test account without an end date gets a 7-day end; a real member without one is left alone', async () => {
+    const t = await newUser();
+    await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [t]);
+    await send(ev('INITIAL_PURCHASE', t, { expiration_at_ms: null }));
+    const e = await ent(t);
+    expect(e.active).toBe(true);
+    expect(Math.round((e.expires_at.getTime() - Date.now()) / DAY)).toBe(7);
+    const r = await newUser();
+    await send(ev('NON_RENEWING_PURCHASE', r, { expiration_at_ms: null }));
+    expect((await ent(r)).expires_at).toBeNull(); // lifetime for a real member, as before
+  });
+
   it('a renewing subscription stays active while a late RENEWAL webhook is on its way; EXPIRATION ends it at once', async () => {
     const u = await newUser();
     const ents = app.get(EntitlementService);
