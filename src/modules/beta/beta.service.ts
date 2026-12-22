@@ -15,7 +15,7 @@ import { K, REDIS } from '../../infra/redis';
 import { QUEUES, QueueService } from '../../jobs/queues';
 import { OnlineService } from '../../realtime/online.service';
 import { AdminWriter, SYSTEM_ACTOR, type Actor } from '../admin/admin-writer';
-import { resolveAccess } from '../entitlements/access';
+import { PAID_LIVE_SQL, resolveAccess } from '../entitlements/access';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { toCsv, UserDataService } from '../users-admin/user-data.service';
 import { cleanDomain, initialPassword, LOGIN_RE, loginFor, parseImport, passwordOk } from './beta.logins';
@@ -73,7 +73,7 @@ export class BetaService {
   // ───────────── list, summary ─────────────
 
   private conds(f: ListFilter, onlineIds: string[] | null): SQL[] {
-    const paid = sql`(e.active and (e.expires_at is null or e.expires_at > now()))`;
+    const paid = PAID_LIVE_SQL;
     const beta = sql`(g.user_id is not null and g.revoked_at is null and g.expires_at > now())`;
     const c: SQL[] = [sql`u.is_test_account`, sql`u.deleted_at is null`];
     if (f.batchId) c.push(sql`u.beta_batch_id = ${f.batchId}::uuid`);
@@ -111,8 +111,8 @@ export class BetaService {
     const arr = `{${ids.join(',')}}`;
     const [r] = (await this.db.execute<Record<string, number>>(sql`select count(*)::int as total,
         count(*) filter (where g.user_id is not null and g.revoked_at is null and g.expires_at > now())::int as beta,
-        count(*) filter (where e.active and (e.expires_at is null or e.expires_at > now()))::int as paid,
-        count(*) filter (where not coalesce(e.active and (e.expires_at is null or e.expires_at > now()), false) and not (g.user_id is not null and g.revoked_at is null and g.expires_at > now()))::int as free,
+        count(*) filter (where ${PAID_LIVE_SQL})::int as paid,
+        count(*) filter (where not coalesce(${PAID_LIVE_SQL}, false) and not (g.user_id is not null and g.revoked_at is null and g.expires_at > now()))::int as free,
         count(*) filter (where u.suspended_at is not null and u.deleting_at is null)::int as suspended,
         count(*) filter (where u.deleting_at is not null)::int as deleting,
         count(*) filter (where ${ids.length ? sql`u.id = ANY(${arr}::uuid[])` : sql`false`})::int as online

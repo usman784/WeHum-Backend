@@ -37,7 +37,7 @@ async function med(userId: string, date: string, o: { sec?: number; counted?: bo
 }
 const ev = (userId: string | null, name: string, date: string) => q(`INSERT INTO analytics_events (user_id, name, props, at) VALUES ($1,$2,'{}',$3)`, [userId, name, at(date, 9)]);
 const sub = (id: string, userId: string, type: string, date: string, p: { period?: string; price?: number; product?: string } = {}) =>
-  q(`INSERT INTO subscription_events (id, user_id, type, product_id, period_type, price_usd, event_at, raw) VALUES ($1,$2,$3,$4,$5,$6,$7,'{}')`, [id, userId, type, p.product ?? 'wehum_annual', p.period ?? 'normal', p.price ?? null, at(date, 8)]);
+  q(`INSERT INTO subscription_events (id, user_id, type, product_id, period_type, price_usd, event_at, store, raw) VALUES ($1,$2,$3,$4,$5,$6,$7,'APP_STORE','{"event":{"environment":"PRODUCTION"}}')`, [id, userId, type, p.product ?? 'wehum_annual', p.period ?? 'normal', p.price ?? null, at(date, 8)]);
 
 beforeAll(async () => {
   await resetTestDb();
@@ -101,6 +101,8 @@ describe('P9 rollup math', () => {
     await sub('e-direct', u1, 'INITIAL_PURCHASE', ROLL, { period: 'normal', price: 9.99, product: 'wehum_monthly' }); // bought without a trial: new paid
     await sub('e-renew-late', t2, 'RENEWAL', '2026-01-20', { period: 'normal', price: 79 });
     await sub('e-cancel', t1, 'CANCELLATION', ROLL, { price: 0 });
+    await sub('e-sandbox', u2, 'INITIAL_PURCHASE', ROLL, { period: 'normal', price: 79 });
+    await q(`UPDATE subscription_events SET raw = '{"event":{"environment":"SANDBOX"}}' WHERE id = 'e-sandbox'`); // TestFlight money: not new paid, not revenue
     const svc = app.get(AnalyticsService);
     const first = await svc.rollup(ROLL);
     expect(first).toMatchObject({ date: ROLL, meditations: 3, minutes: 35, groupMeditations: 1, activeUsers: 3, newUsers: 2, newTrials: 1, newPaid: 2, cancellations: 1, revenueUsd: '88.99' });

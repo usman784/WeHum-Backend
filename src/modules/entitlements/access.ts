@@ -17,7 +17,8 @@ export function paidLive(p: Paid, now = new Date()): boolean {
 }
 
 /** Same rule for SQL over an `entitlements` row aliased `e`. */
-export const PAID_LIVE_SQL = sql`(e.active and (e.expires_at is null or e.expires_at + (case when e.will_renew then interval '1 hour' else interval '0 hour' end) > now()))`;
+export const paidLiveSql = (a: string) => sql.raw(`(${a}.active and (${a}.expires_at is null or ${a}.expires_at + (case when ${a}.will_renew then interval '1 hour' else interval '0 hour' end) > now()))`);
+export const PAID_LIVE_SQL = paidLiveSql('e');
 type Grant = Pick<typeof betaGrants.$inferSelect, 'expiresAt' | 'revokedAt'> | null | undefined;
 
 export type AccessSource = 'none' | 'paid' | 'beta' | 'paid+beta';

@@ -32,19 +32,20 @@ const EditDto = z.object({ firstName: text(30), lastName: text(30), contactEmail
 const Id = new Zod(IdParam);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const member = PAID_LIVE_SQL;
+const member = sql`(${PAID_LIVE_SQL} and not e.sandbox)`; // a sandbox (test money) purchase is not a plan
 const monthly = sql`e.product_id ilike '%monthly%'`;
 const TAB_SQL: Record<(typeof TABS)[number], SQL> = {
-  all: sql`true`, online: sql`true`, /* narrowed to the online ids in list() */ guests: sql`u.is_guest`, free: sql`(not u.is_guest and not coalesce(${member}, false) and e.product_id is null)`, trial: sql`(${member} and e.period_type = 'trial')`,
+  all: sql`true`, online: sql`true`, /* narrowed to the online ids in list() */ guests: sql`u.is_guest`, free: sql`(not u.is_guest and not coalesce(${member}, false) and (e.product_id is null or e.sandbox))`, trial: sql`(${member} and e.period_type = 'trial')`,
   annual: sql`(${member} and e.period_type <> 'trial' and not ${monthly})`, monthly: sql`(${member} and e.period_type <> 'trial' and ${monthly})`,
-  cancelled: sql`(e.product_id is not null and not e.will_renew and e.store <> 'promotional')`,
+  cancelled: sql`(e.product_id is not null and not e.will_renew and e.store <> 'promotional' and not e.sandbox)`,
 };
 
 /** "Annual · Founding", "Trial · day 4 of 7", "Free · guest" (the screen's membership column, decided here so every client says the same). */
-type Ent = { active: boolean; productId: string | null; periodType: string | null; startedAt: Date | string | null; expiresAt: Date | string | null; willRenew: boolean; isFounding: boolean; store: string | null; website?: { plan: string; renewing: boolean } | null };
+type Ent = { active: boolean; productId: string | null; periodType: string | null; startedAt: Date | string | null; expiresAt: Date | string | null; willRenew: boolean; isFounding: boolean; store: string | null; sandbox?: boolean; website?: { plan: string; renewing: boolean } | null };
 export function membershipOf(u: { isGuest: boolean }, raw: Ent | null) {
   // raw SQL rows give timestamps as text
   const e = raw && { ...raw, startedAt: raw.startedAt ? new Date(raw.startedAt) : null, expiresAt: raw.expiresAt ? new Date(raw.expiresAt) : null };
+  if (e?.sandbox) return { plan: 'free', label: u.isGuest ? 'Free · guest' : 'Free · account', status: 'free' }; // test purchase: gives access, not a plan
   const live = paidLive(e);
   if (live && e!.periodType === 'trial') {
     const day = e!.startedAt ? Math.min(7, Math.floor((Date.now() - e!.startedAt.getTime()) / 86_400_000) + 1) : null;
@@ -91,7 +92,7 @@ export class UsersAdminService {
       conds.push(ids.length ? sql`u.id = ANY(${`{${ids.join(',')}}`}::uuid[])` : sql`false`);
     }
     const rows = (await this.db.execute<Record<string, any>>(sql`SELECT u.id, u.first_name, u.last_name, u.username, u.avatar_url, u.email, u.is_guest, u.country, u.created_at, u.last_active_at, u.muted_at,
-        e.active, e.product_id, e.period_type::text AS period_type, e.started_at, e.expires_at, e.will_renew, e.is_founding, e.store::text AS store, w.plan AS w_plan, w.renewing AS w_renewing,
+        e.active, e.product_id, e.period_type::text AS period_type, e.started_at, e.expires_at, e.will_renew, e.is_founding, e.sandbox, e.store::text AS store, w.plan AS w_plan, w.renewing AS w_renewing,
         coalesce(s.meditations_total, 0) AS meditations, coalesce((SELECT sum(minutes) FROM user_daily_stats d WHERE d.user_id = u.id AND d.local_date >= date_trunc('week', now())::date), 0)::int AS week_minutes,
         coalesce((SELECT array_agg(DISTINCT i.provider::text) FROM auth_identities i WHERE i.user_id = u.id AND i.provider <> 'device'), '{}') AS providers
       FROM users u LEFT JOIN entitlements e ON e.user_id = u.id LEFT JOIN user_stats s ON s.user_id = u.id LEFT JOIN website_memberships w ON w.user_id = u.id
@@ -101,7 +102,7 @@ export class UsersAdminService {
     const out = page.map((r) => ({
       online: online.has(String(r.id)),
       id: r.id, name: r.first_name, lastName: r.last_name, username: r.username, avatarUrl: avatarOf(r.avatar_url), email: r.email, isGuest: r.is_guest, providers: r.providers, country: r.country, joinedAt: r.created_at, lastActiveAt: r.last_active_at, muted: !!r.muted_at,
-      membership: membershipOf({ isGuest: r.is_guest }, r.product_id || r.active ? { active: r.active, productId: r.product_id, periodType: r.period_type, startedAt: r.started_at, expiresAt: r.expires_at, willRenew: r.will_renew, isFounding: r.is_founding, store: r.store, website: r.w_plan ? { plan: r.w_plan, renewing: r.w_renewing } : null } : null),
+      membership: membershipOf({ isGuest: r.is_guest }, r.product_id || r.active ? { active: r.active, productId: r.product_id, periodType: r.period_type, startedAt: r.started_at, expiresAt: r.expires_at, willRenew: r.will_renew, isFounding: r.is_founding, store: r.store, sandbox: r.sandbox, website: r.w_plan ? { plan: r.w_plan, renewing: r.w_renewing } : null } : null),
       weekMinutes: Number(r.week_minutes), meditations: Number(r.meditations),
     }));
     return { data: out, meta: { nextCursor: rows.length > limit ? encodeCursor(new Date(page.at(-1)!.last_active_at).toISOString(), page.at(-1)!.id) : null, counts: { ...(await this.counts()), online: await this.online.total().catch(() => 0) } } };
@@ -118,7 +119,7 @@ export class UsersAdminService {
       q(sql`SELECT count(*) FILTER (WHERE minutes > 0)::int AS days, coalesce(sum(minutes), 0)::int AS minutes FROM user_daily_stats WHERE user_id = ${id} AND local_date >= date_trunc('week', now())::date`),
       q(sql`SELECT m.id, s.title AS session, m.kind::text, m.started_at, m.duration_sec FROM meditations m LEFT JOIN sessions s ON s.id = m.session_id WHERE m.user_id = ${id} ORDER BY m.started_at DESC LIMIT 10`),
       q(sql`SELECT d.id, d.text, d.status::text, d.holding_count, d.created_at, s.title AS session FROM dedications d JOIN sessions s ON s.id = d.session_id WHERE d.user_id = ${id} ORDER BY d.created_at DESC LIMIT 10`),
-      q(sql`SELECT active, product_id, period_type::text AS period_type, store::text AS store, started_at, expires_at, will_renew, billing_issue, is_founding FROM entitlements WHERE user_id = ${id}`),
+      q(sql`SELECT active, product_id, period_type::text AS period_type, store::text AS store, started_at, expires_at, will_renew, billing_issue, is_founding, sandbox FROM entitlements WHERE user_id = ${id}`),
       q(sql`SELECT created_at FROM auth_identities WHERE user_id = ${id} AND provider <> 'device' ORDER BY created_at LIMIT 1`),
       q(sql`SELECT plan, started_at, ends_at, renewing FROM website_memberships WHERE user_id = ${id}`),
       q(sql`SELECT key, local_date::text AS d, sent_at, opened_at FROM push_log WHERE user_id = ${id} ORDER BY sent_at DESC LIMIT 30`),
@@ -143,7 +144,7 @@ export class UsersAdminService {
       stats: { weekDays: week[0]?.days ?? 0, weekMinutes: week[0]?.minutes ?? 0, meditations: st.meditations_total, minutes: st.minutes_total, groupMeditations: st.group_total, avgMinutes: st.meditations_total ? Math.round((st.minutes_total / st.meditations_total) * 10) / 10 : null },
       recentMeditations: recent.map((m) => ({ id: m.id, session: m.session, kind: m.kind, startedAt: m.started_at, durationSec: m.duration_sec })),
       dedications: dedications.map((d) => ({ id: d.id, text: d.text, status: d.status, holdingCount: d.holding_count, createdAt: d.created_at, session: d.session })),
-      membership: { ...membershipOf({ isGuest: u.is_guest }, e ? { active: e.active, productId: e.product_id, periodType: e.period_type, startedAt: e.started_at, expiresAt: e.expires_at, willRenew: e.will_renew, isFounding: e.is_founding, store: e.store, website: w ? { plan: w.plan, renewing: w.renewing } : null } : null), productId: e?.product_id ?? null, store: e?.store ?? null,
+      membership: { ...membershipOf({ isGuest: u.is_guest }, e ? { active: e.active, productId: e.product_id, periodType: e.period_type, startedAt: e.started_at, expiresAt: e.expires_at, willRenew: e.will_renew, isFounding: e.is_founding, store: e.store, sandbox: e.sandbox, website: w ? { plan: w.plan, renewing: w.renewing } : null } : null), productId: e?.product_id ?? null, store: e?.store ?? null,
         startedAt: w?.started_at ?? e?.started_at ?? null, expiresAt: e?.expires_at ?? null, willRenew: w ? w.renewing : (e?.will_renew ?? false),
         website: w ? { plan: w.plan, startedAt: w.started_at, endsAt: w.ends_at, renewing: w.renewing } : null, billingIssue: e?.billing_issue ?? false, revenueCatId: u.id },
     };

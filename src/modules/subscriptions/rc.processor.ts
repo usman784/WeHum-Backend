@@ -26,7 +26,7 @@ export interface RcEvent {
   id: string; type: string; app_user_id?: string; original_app_user_id?: string; aliases?: string[];
   transferred_from?: string[]; transferred_to?: string[]; product_id?: string; period_type?: string; store?: string;
   event_timestamp_ms: number; expiration_at_ms?: number | null; purchased_at_ms?: number | null;
-  price?: number | null; price_in_purchased_currency?: number | null; currency?: string | null;
+  price?: number | null; price_in_purchased_currency?: number | null; currency?: string | null; environment?: string;
 }
 
 type Tx = Parameters<Parameters<DB['transaction']>[0]>[0];
@@ -106,7 +106,7 @@ export class RcProcessor {
           active: !expiresAt || expiresAt > new Date(), productId: product, store: (e.store && STORE[e.store as keyof typeof STORE]) || cur?.store || null,
           periodType: (e.period_type && PERIOD[e.period_type as keyof typeof PERIOD]) || cur?.periodType || null,
           startedAt: cur?.startedAt ?? (e.purchased_at_ms ? new Date(e.purchased_at_ms) : eventAt), expiresAt,
-          willRenew: e.type !== 'NON_RENEWING_PURCHASE', billingIssue: false, isFounding: product === FOUNDING_PRODUCT,
+          willRenew: e.type !== 'NON_RENEWING_PURCHASE', billingIssue: false, isFounding: product === FOUNDING_PRODUCT, sandbox: e.environment === 'SANDBOX',
         });
       } else if (e.type === 'CANCELLATION' || e.type === 'SUBSCRIPTION_PAUSED') {
         Object.assign(patch, { willRenew: false, ...(expiresAt && { expiresAt }) });
@@ -161,7 +161,7 @@ export class RcProcessor {
       active, productId: e?.productId ?? null, periodType: ((sub?.subscription?.periodType ?? '').toLowerCase() as 'trial' | 'normal' | 'intro' | 'promotional') || null,
       store: (sub?.subscription?.store ? STORE[sub.subscription.store.toUpperCase() as keyof typeof STORE] : undefined) ?? null,
       startedAt: e?.purchasedAt ?? null, expiresAt: e?.expiresAt ?? null, willRenew: sub?.subscription?.willRenew ?? false,
-      billingIssue: sub?.subscription?.billingIssue ?? false, isFounding: e?.productId === FOUNDING_PRODUCT, updatedAt: now,
+      billingIssue: sub?.subscription?.billingIssue ?? false, isFounding: e?.productId === FOUNDING_PRODUCT, sandbox: sub?.subscription?.sandbox ?? false, updatedAt: now,
     };
     await this.db.insert(users).values({ id: userId, isGuest: true }).onConflictDoNothing();
     const [row] = await this.db.insert(entitlements).values({ userId, ...values }).onConflictDoUpdate({ target: entitlements.userId, set: values }).returning();

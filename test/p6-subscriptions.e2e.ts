@@ -268,6 +268,25 @@ describe('P6 admin APIs', () => {
     expect(users.paying).toBe(s.payingMembers.total); // the Users list says the same
   });
 
+  it('sandbox (test money) purchases, deleted users and lifetime revenue: never paying or MRR, and the Users list agrees', async () => {
+    const before = (await http(app).get('/v1/admin/subscriptions/summary', { token: editor })).body.data;
+    const sandbox = await newUser(), lifeSandbox = await newUser(), deleted = await newUser(), life = await newUser();
+    await send(ev('INITIAL_PURCHASE', sandbox, { product_id: 'wehum_annual', price: 79, environment: 'SANDBOX' }));
+    await send(ev('NON_RENEWING_PURCHASE', lifeSandbox, { product_id: 'wehum_premium_lifetime', price: 249, expiration_at_ms: null, environment: 'SANDBOX' }));
+    await send(ev('INITIAL_PURCHASE', deleted, { product_id: 'wehum_annual', price: 79, environment: 'PRODUCTION' }));
+    await q(`UPDATE users SET deleted_at = now() WHERE id = $1`, [deleted]);
+    await send(ev('NON_RENEWING_PURCHASE', life, { product_id: 'wehum_premium_lifetime', price: 249, expiration_at_ms: null, environment: 'PRODUCTION' }));
+    expect((await ent(sandbox))!).toMatchObject({ active: true, sandbox: true }); // the tester still gets premium
+    const s = (await http(app).get('/v1/admin/subscriptions/summary', { token: editor })).body.data;
+    expect(s.payingMembers.total).toBe(before.payingMembers.total + 1); // only the real lifetime purchase
+    expect(s.mrrUsd).toBe(before.mrrUsd); // a one-time purchase is not monthly revenue
+    const row = (await http(app).get(`/v1/admin/users?q=${sandbox}`, { token: editor })).body.data[0];
+    expect(row.membership).toMatchObject({ plan: 'free', status: 'free' });
+    // a RevenueCat re-read of a lifetime purchase keeps its store and sandbox flag (it is listed under non_subscriptions)
+    subscriber = { entitlements: { premium: { product_identifier: 'wehum_premium_lifetime', expires_date: null, purchase_date: new Date().toISOString() } }, subscriptions: {}, non_subscriptions: { wehum_premium_lifetime: [{ store: 'app_store', is_sandbox: true }] } };
+    expect(await app.get(RcProcessor).syncUser(lifeSandbox)).toMatchObject({ active: true, store: 'app_store', sandbox: true });
+  });
+
   it('members: tabs and cursor pages; events feed newest first', async () => {
     const all = (await http(app).get('/v1/admin/subscriptions/members?limit=2', { token: owner })).body;
     expect(all.data).toHaveLength(2);

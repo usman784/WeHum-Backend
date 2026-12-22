@@ -167,6 +167,8 @@ export const entitlements = pgTable('entitlements', {
   willRenew: boolean('will_renew').notNull().default(false),
   billingIssue: boolean('billing_issue').notNull().default(false),
   isFounding: boolean('is_founding').notNull().default(false),
+  /** Bought in the App Store / Play sandbox (TestFlight, testers): gives access, but is never paying or revenue. */
+  sandbox: boolean('sandbox').notNull().default(false),
   lastEventAt: ts('last_event_at'),
   updatedAt: updatedAt(),
 }, (t) => [index('entitlements_active_period_idx').on(t.active, t.periodType), index('entitlements_product_idx').on(t.productId)]);

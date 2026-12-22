@@ -352,10 +352,10 @@ describe('P5 dashboard KPIs + vibration job', () => {
   it('KPIs come from presence, today counters, entitlements, the founding offer and flagged dedications', async () => {
     const date = dayIso();
     const [t1, t2, p1, p2, p3, expired] = await Promise.all(Array.from({ length: 6 }, () => guest(app)));
-    const ent = (u: { me: { id: string } }, product: string, period: string, exp: string) => q(`INSERT INTO entitlements (user_id, active, product_id, period_type, expires_at) VALUES ($1, true, $2, $3, now() + interval '${exp}') ON CONFLICT (user_id) DO NOTHING`, [u.me.id, product, period]);
+    const ent = (u: { me: { id: string } }, product: string, period: string, exp: string) => q(`INSERT INTO entitlements (user_id, active, product_id, period_type, store, expires_at) VALUES ($1, true, $2, $3, 'app_store', now() + interval '${exp}') ON CONFLICT (user_id) DO NOTHING`, [u.me.id, product, period]);
     await ent(t1!, 'wehum_annual', 'trial', '5 days'); await ent(t2!, 'wehum_monthly', 'trial', '5 days');
     await ent(p1!, 'wehum_annual', 'normal', '300 days'); await ent(p2!, 'wehum_annual_founding', 'normal', '300 days'); await ent(p3!, 'wehum_monthly', 'normal', '20 days');
-    await q(`INSERT INTO entitlements (user_id, active, product_id, period_type, expires_at) VALUES ($1, true, 'wehum_monthly', 'normal', now() - interval '1 day')`, [expired!.me.id]); // lapsed: not counted
+    await q(`INSERT INTO entitlements (user_id, active, product_id, period_type, store, expires_at) VALUES ($1, true, 'wehum_monthly', 'normal', 'app_store', now() - interval '1 day')`, [expired!.me.id]); // lapsed: not counted
     await redis.del('dash:subs');
     await q(`UPDATE offers SET taken = 214, cap = 1000, open = true WHERE id='founding'`);
     const base = await ticker.kpis();

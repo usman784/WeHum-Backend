@@ -23,7 +23,8 @@ import { AuthService } from '../auth/auth.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { toCsv } from '../users-admin/user-data.service';
 import { FOUNDING_TEMPLATE, parseFounding } from './founding.import';
-import { payingStats } from './paying';
+import { payingStats, realEntitlementSql } from './paying';
+import { paidLiveSql } from '../entitlements/access';
 
 const Tabs = ['all', 'trial', 'annual', 'monthly', 'problem', 'cancelled'] as const;
 const MembersQuery = z.object({ tab: z.enum(Tabs).default('all'), ...cursorQuery });
@@ -46,9 +47,9 @@ const IdP = new Zod(IdParam);
 /** Added from the website (CMS "Add member") or a Podia founding buyer: shown as "Website", not "Gift". */
 const WEBSITE_MEMBER = sql<boolean>`(exists (select 1 from website_memberships w where w.user_id = ${entitlements.userId}) or exists (select 1 from founding_grants g where g.email = lower(${users.email})))`;
 /** A real person's store subscription: no test/demo account, nothing gifted (see paying.ts). */
-const REAL_E = sql`(${entitlements.store} is distinct from 'promotional' and not exists (select 1 from users tu where tu.id = ${entitlements.userId} and (tu.is_test_account or coalesce(tu.email, '') like '%@demo.wehum')))`;
+const REAL_E = realEntitlementSql('entitlements');
 const isMonthly = sql`${entitlements.productId} ilike '%monthly%'`;
-const live = sql`${entitlements.active} and (${entitlements.expiresAt} is null or ${entitlements.expiresAt} > now())`;
+const live = paidLiveSql('entitlements');
 
 @Injectable()
 export class SubscriptionsAdminService {
@@ -62,7 +63,7 @@ export class SubscriptionsAdminService {
         foundingPaying: sql<number>`count(*) filter (where ${live} and ${entitlements.periodType} <> 'trial' and ${entitlements.isFounding})::int`,
         monthlyPaying: sql<number>`count(*) filter (where ${live} and ${entitlements.periodType} <> 'trial' and ${isMonthly})::int`,
         annualPaying: sql<number>`count(*) filter (where ${live} and ${entitlements.periodType} <> 'trial' and not ${entitlements.isFounding} and not ${isMonthly})::int`,
-        cancelled: sql<number>`count(*) filter (where not ${entitlements.willRenew} and ${entitlements.productId} is not null and ${entitlements.store} <> 'promotional')::int`,
+        cancelled: sql<number>`count(*) filter (where not ${entitlements.willRenew} and ${entitlements.productId} is not null)::int`,
         problems: sql<number>`count(*) filter (where ${entitlements.billingIssue})::int`,
       }).from(entitlements).where(REAL_E).then((r) => r[0]!),
       this.db.select().from(offers).where(eq(offers.id, 'founding')).then((r) => r[0]),
@@ -88,7 +89,7 @@ export class SubscriptionsAdminService {
   }
 
   private tabConds(tab: (typeof Tabs)[number]): SQL[] {
-    const conds: SQL[] = [sql`${entitlements.productId} is not null`, sql`not exists (select 1 from users tu where tu.id = ${entitlements.userId} and tu.is_test_account)`];
+    const conds: SQL[] = [sql`${entitlements.productId} is not null`, sql`not exists (select 1 from users tu where tu.id = ${entitlements.userId} and tu.is_test_account)`, sql`not ${entitlements.sandbox}`];
     if (tab === 'trial') conds.push(live, eq(entitlements.periodType, 'trial'));
     if (tab === 'annual') conds.push(live, sql`${entitlements.periodType} <> 'trial'`, sql`not ${isMonthly}`);
     if (tab === 'monthly') conds.push(live, sql`${entitlements.periodType} <> 'trial'`, isMonthly);

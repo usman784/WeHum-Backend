@@ -5,7 +5,7 @@ import { AppError } from '../../common/errors';
 /** What we read from `GET /v1/subscribers/{id}` (only the fields the entitlement needs). */
 export interface RcSubscriber {
   entitlement: { productId: string; expiresAt: Date | null; purchasedAt: Date | null } | null;
-  subscription: { periodType: string | null; store: string | null; willRenew: boolean; billingIssue: boolean } | null;
+  subscription: { periodType: string | null; store: string | null; willRenew: boolean; billingIssue: boolean; sandbox: boolean } | null;
 }
 
 /**
@@ -41,9 +41,12 @@ export class RevenueCatClient {
     const sub = body.subscriber ?? {};
     const ent = sub.entitlements?.premium;
     const prod = ent ? sub.subscriptions?.[ent.product_identifier] : undefined;
+    // a one-time (lifetime) purchase is listed under non_subscriptions, newest last: it still has a store and a sandbox flag
+    const once = ent && !prod ? sub.non_subscriptions?.[ent.product_identifier]?.at?.(-1) : undefined;
     return {
       entitlement: ent ? { productId: ent.product_identifier, expiresAt: ent.expires_date ? new Date(ent.expires_date) : null, purchasedAt: ent.purchase_date ? new Date(ent.purchase_date) : null } : null,
-      subscription: prod ? { periodType: prod.period_type ?? null, store: prod.store ?? null, willRenew: !prod.unsubscribe_detected_at, billingIssue: !!prod.billing_issues_detected_at } : null,
+      subscription: prod ? { periodType: prod.period_type ?? null, store: prod.store ?? null, willRenew: !prod.unsubscribe_detected_at, billingIssue: !!prod.billing_issues_detected_at, sandbox: !!prod.is_sandbox }
+        : once ? { periodType: 'normal', store: once.store ?? null, willRenew: false, billingIssue: false, sandbox: !!once.is_sandbox } : null,
     };
   }
 

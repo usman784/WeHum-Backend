@@ -8,6 +8,7 @@ import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
 import { PushService } from '../push/push.service';
 import { AFTER_LAUNCH, byRealUser, isInternal, realMeditations } from './real-users';
+import { realMoneyEventSql as REAL_MONEY } from '../subscriptions/paying';
 
 export interface EventIn { name: string; props?: Record<string, unknown>; at?: string; key?: string }
 const DAY = 86_400_000;
@@ -46,7 +47,7 @@ export class AnalyticsService {
       r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type = 'trial' AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
       r(this.paidSql(from, to)),
       r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'CANCELLATION' AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
-      r(sql`SELECT coalesce(sum(price_usd), 0)::text AS n FROM subscription_events WHERE type IN ('INITIAL_PURCHASE','RENEWAL','NON_RENEWING_PURCHASE') AND price_usd > 0 AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
+      r(sql`SELECT coalesce(sum(price_usd), 0)::text AS n FROM subscription_events WHERE type IN ('INITIAL_PURCHASE','RENEWAL','NON_RENEWING_PURCHASE') AND price_usd > 0 AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')} AND ${REAL_MONEY('subscription_events')}`),
       r(sql`SELECT coalesce(country, '??') AS k, count(DISTINCT user_id)::int AS n FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')} GROUP BY 1`),
       r(sql`SELECT t.name AS k, coalesce(sum(m.duration_sec), 0)::int / 60 AS n FROM meditations m JOIN sessions s ON s.id = m.session_id JOIN themes t ON t.id = s.theme_id WHERE m.counted AND m.started_at >= ${from} AND m.started_at < ${to} AND ${byRealUser('m.user_id')} GROUP BY 1`),
       r(sql`SELECT
@@ -121,8 +122,8 @@ export class AnalyticsService {
    */
   private paidSql(from: unknown, to: unknown) {
     return sql`SELECT (
-      (SELECT count(*) FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type IN ('normal','intro') AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')})
-      + (SELECT count(*) FROM subscription_events c WHERE c.type = 'RENEWAL' AND c.event_at >= ${from} AND c.event_at < ${to} AND ${byRealUser('c.user_id')}
+      (SELECT count(*) FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type IN ('normal','intro') AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')} AND ${REAL_MONEY('subscription_events')})
+      + (SELECT count(*) FROM subscription_events c WHERE c.type = 'RENEWAL' AND c.event_at >= ${from} AND c.event_at < ${to} AND ${byRealUser('c.user_id')} AND ${REAL_MONEY('c')}
           AND EXISTS (SELECT 1 FROM subscription_events t WHERE t.user_id = c.user_id AND t.type = 'INITIAL_PURCHASE' AND t.period_type = 'trial' AND t.event_at < c.event_at)
           AND NOT EXISTS (SELECT 1 FROM subscription_events p WHERE p.user_id = c.user_id AND p.type = 'RENEWAL' AND p.event_at < c.event_at))
       )::int AS n`;
