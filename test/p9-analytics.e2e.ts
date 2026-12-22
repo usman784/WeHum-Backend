@@ -182,6 +182,10 @@ describe('P9 analytics reads', () => {
       expect(t).toMatchObject({ from: today, to: today, launchedFrom: today });
       expect(t.perDay).toHaveLength(1);
       expect(t.kpis.meditations.previous).toBeNull();
+      await q(`UPDATE app_config SET value = jsonb_set(value, '{releaseDate}', to_jsonb($1::text)) WHERE key = 'main'`, [addDay(today, 5)]);
+      const pre = (await A(editor).get('/v1/admin/analytics?period=7')).body.data;
+      expect(pre.kpis.meditations.value).toBe(0); // the app is not live yet: nothing counts
+      expect(pre.kpis.dau.value).toBeNull();
     } finally { await q(`UPDATE app_config SET value = value - 'releaseDate' WHERE key = 'main'`); }
   });
 

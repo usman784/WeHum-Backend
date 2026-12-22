@@ -141,7 +141,7 @@ export class AnalyticsService {
     if (clamped) from = rel! > to ? to : rel!;
     const len = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY) + 1;
     const prevFrom = addDay(from, -len), prevTo = addDay(from, -1);
-    const f = this.start(from, tz), t = this.start(addDay(to, 1), tz);
+    const f = this.start(from, tz), t = rel && rel > to ? f : this.start(addDay(to, 1), tz); // before launch nothing is counted
     const real = (c: string) => byRealUser(c);
     const rows = <T>(q: ReturnType<typeof sql>) => this.db.execute(q).then((r) => r.rows as T[]);
     const [med, active, newUsers, themes, countries, peak, cur, prev, uCur, uPrev, dau, dauPrev, wau, wauPrev, mau, mauPrev] = await Promise.all([
