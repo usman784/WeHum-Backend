@@ -455,18 +455,21 @@ describe('P5 /admin namespace', () => {
     const mod = await adminSock(await adminToken(app, await makeAdmin(db, 'moderator')));
     const ro = recorder(owner, 'dashboard:kpis', 'live:agg'), rm = recorder(mod, 'dashboard:kpis', 'live:agg');
     await app.get(PresenceService).start({ meditationId: uuid(), userId: uuid(), country: 'DE', mode: 'solo' });
-    await redis.set(K.medsToday(dayIso()), '77');
+    const sitter = (await guest(app)).me.id;
+    const sit = () => db.query(`INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date) VALUES ($1,$2,'solo',now() - interval '11 minutes',now() - interval '1 minute',600,true,true,$3)`, [uuid(), sitter, dayIso()]);
+    await sit();
+    const n = (await ticker.kpis()).meditationsToday;
     await ticker.kpiTick(); // the current numbers exist before anyone subscribes: new subscribers get them at once
     await emit(owner, 'subscribe', { channels: ['dashboard'] }); await emit(mod, 'subscribe', { channels: ['dashboard'] });
     const [first] = await ro.wait('dashboard:kpis');
-    expect(first).toMatchObject({ liveNow: 1, meditationsToday: 77, payingMembers: expect.any(Number), founding: { cap: 1000 } });
+    expect(first).toMatchObject({ liveNow: 1, meditationsToday: n, payingMembers: expect.any(Number), founding: { cap: 1000 } });
     expect((await ro.wait('live:agg'))[0].total).toBe(1);
     expect((await rm.wait('dashboard:kpis'))[0]).toEqual({ moderationOpen: expect.any(Number), at: expect.any(Number) });
     expect(rm.of('live:agg')).toEqual([]);
     ro.clear(); rm.clear();
-    await redis.set(K.medsToday(dayIso()), '78');
+    await sit();
     expect(await ticker.kpiTick()).toBe(true);
-    expect((await ro.wait('dashboard:kpis'))[0].meditationsToday).toBe(78);
+    expect((await ro.wait('dashboard:kpis'))[0].meditationsToday).toBe(n + 1);
     expect(Object.keys((await rm.wait('dashboard:kpis'))[0]).sort()).toEqual(['at', 'moderationOpen']);
     await app.get(PresenceService).start({ meditationId: uuid(), userId: uuid(), country: 'US', mode: 'solo' });
     await ticker.presenceTick();

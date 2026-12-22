@@ -18,7 +18,7 @@ import { OnlineService, PUBLIC_CITY_MIN } from './online.service';
 import { PresenceService } from './presence.service';
 import { metrics } from '../infra/metrics';
 import { vibration } from './vibration';
-import { byRealUser, realOnline } from '../modules/analytics/real-users';
+import { AFTER_LAUNCH, byRealUser, realMeditations, realOnline } from '../modules/analytics/real-users';
 import { payingStats } from '../modules/subscriptions/paying';
 
 /** Monthly value per product, used only for the dashboard's MRR estimate (RevenueCat stays the source of truth for money). */
@@ -132,8 +132,8 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
   // ── dashboard
   async kpis(now = Date.now()) {
     const date = utcDay(now);
-    const [snap, meds, mins, subs, founding, flagged, silence, runs, online, cities] = await Promise.all([
-      this.live.snapshot(date), this.redis.get(K.medsToday(date)), this.redis.get(K.minsToday(date)),
+    const [snap, meds, subs, founding, flagged, silence, runs, online, cities] = await Promise.all([
+      this.live.snapshot(date), realMeditations(this.db, new Date(`${date}T00:00:00Z`), new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000)),
       this.subscriptionCounts(),
       this.db.select().from(offers).where(eq(offers.id, 'founding')).then((r) => r[0]),
       this.db.select({ n: sql<number>`count(*)::int` }).from(dedications).where(NEEDS_REVIEW).then((r) => r[0]?.n ?? 0),
@@ -143,7 +143,7 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
       this.online.cities(now).catch(() => null),
     ]);
     return {
-      liveNow: snap.total ?? 0, meditationsToday: Number(meds) || 0, minutesToday: Number(mins) || 0,
+      liveNow: snap.total ?? 0, meditationsToday: meds.n, minutesToday: meds.mins,
       payingMembers: subs.paying, inTrial: subs.trial, mrrUsd: subs.mrrUsd,
       founding: { taken: founding?.taken ?? 0, cap: founding?.cap ?? 0, open: !!founding?.open && (founding.taken < founding.cap) },
       moderationOpen: flagged, silenceNow: silence?.people ?? 0, silenceCountries: silence?.top ?? [], streaks7: runs,
@@ -151,11 +151,11 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
     };
   }
 
-  /** People who sat on each of the last 7 days (cached 5 min). */
+  /** "7-day runs": real people who meditated on each of the last 7 days, launch day onwards (cached 5 min). */
   private async sevenDayRuns() {
     const hit = await this.redis.get('dash:runs7');
     if (hit !== null) return Number(hit);
-    const r = await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM (SELECT user_id FROM user_daily_stats WHERE local_date >= (now() AT TIME ZONE 'UTC')::date - 6 AND meditations > 0 AND ${byRealUser('user_id')} GROUP BY user_id HAVING count(*) = 7) x`);
+    const r = await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM (SELECT user_id FROM user_daily_stats WHERE local_date >= (now() AT TIME ZONE 'UTC')::date - 6 AND meditations > 0 AND ${AFTER_LAUNCH('local_date')} AND ${byRealUser('user_id')} GROUP BY user_id HAVING count(*) = 7) x`);
     const n = r.rows[0]?.n ?? 0;
     await this.redis.set('dash:runs7', String(n), 'EX', 300);
     return n;

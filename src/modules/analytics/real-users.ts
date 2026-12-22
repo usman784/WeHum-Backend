@@ -20,3 +20,13 @@ export async function realOnline(online: OnlineService, db: DB, now = Date.now()
   const internal = ids.length ? (await db.execute<{ id: string }>(sql`SELECT id FROM users u WHERE u.id = ANY(${`{${ids.join(',')}}`}::uuid[]) AND ${isInternal('u')}`)).rows.map((r) => r.id) : [];
   return online.countsWithout(internal, now);
 }
+
+/** Start of launch day (UTC); before the release date is set, everything counts. */
+export const AFTER_LAUNCH = (col: string): SQL => sql.raw(`${col} >= coalesce((SELECT (value->>'releaseDate')::date::timestamp AT TIME ZONE 'UTC' FROM app_config WHERE key = 'main'), '-infinity')`);
+
+/** Dashboard "Meditations today" (live and on load): counted sits by real people since launch, one UTC day. */
+export async function realMeditations(db: DB, from: Date, to: Date) {
+  const [r] = (await db.execute<{ n: number; mins: number }>(sql`SELECT count(*)::int AS n, coalesce(sum(greatest(1, round(duration_sec / 60.0))), 0)::int AS mins
+    FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND ${AFTER_LAUNCH('started_at')} AND ${byRealUser('user_id')}`)).rows;
+  return { n: r?.n ?? 0, mins: r?.mins ?? 0 };
+}

@@ -7,7 +7,7 @@ import type { AppUser } from '../../common/auth';
 import { DRIZZLE, type DB } from '../../infra/core.module';
 import { REDIS } from '../../infra/redis';
 import { PushService } from '../push/push.service';
-import { byRealUser, isInternal } from './real-users';
+import { AFTER_LAUNCH, byRealUser, isInternal, realMeditations } from './real-users';
 
 export interface EventIn { name: string; props?: Record<string, unknown>; at?: string; key?: string }
 const DAY = 86_400_000;
@@ -241,20 +241,25 @@ export class AnalyticsService {
   }
 
   /** Aggregates for the dashboard's "vs last Thursday" and top sessions (live from meditations: small ranges, indexed). */
+  /**
+   * Dashboard "Top sessions": plays = counted sits (long enough) by real people since launch, each sit once (the app's id makes a resend a no-op).
+   * Completion = share of those plays where the person listened to at least 90% of the length they chose.
+   */
   async topSessions(days = 7, limit = 5) {
     const since = new Date(Date.now() - days * DAY);
     const res = await this.db.execute<{ id: string; title: string; theme: string | null; plays: number; completion: number | null }>(sql`
-      SELECT s.id, s.title, t.name AS theme, count(*)::int AS plays, avg(CASE WHEN m.completed THEN 1.0 ELSE 0.0 END)::float AS completion
+      SELECT s.id, s.title, t.name AS theme, count(*)::int AS plays,
+        avg(CASE WHEN m.duration_sec >= 0.9 * coalesce(m.length_variant * 60, s.duration_sec) THEN 1.0 ELSE 0.0 END)::float AS completion
       FROM meditations m JOIN sessions s ON s.id = m.session_id LEFT JOIN themes t ON t.id = s.theme_id
-      WHERE m.started_at >= ${since} AND ${byRealUser('m.user_id')} GROUP BY s.id, s.title, t.name ORDER BY plays DESC LIMIT ${limit}`);
+      WHERE m.counted AND m.started_at >= ${since} AND ${AFTER_LAUNCH('m.started_at')} AND ${byRealUser('m.user_id')}
+      GROUP BY s.id, s.title, t.name ORDER BY plays DESC, s.title LIMIT ${limit}`);
     return res.rows;
   }
 
   /** Real meditations on one UTC day (test and demo accounts left out), straight from the database so it agrees with Analytics. */
   async medsOn(date: string): Promise<number> {
-    const from = new Date(`${date}T00:00:00Z`), to = new Date(from.getTime() + DAY);
-    const [r] = (await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')}`)).rows;
-    return r?.n ?? 0;
+    const from = new Date(`${date}T00:00:00Z`);
+    return (await realMeditations(this.db, from, new Date(from.getTime() + DAY))).n;
   }
 
   /** Nightly (03:00 UTC): old events, expired refresh tokens, guests nobody used for N months. */

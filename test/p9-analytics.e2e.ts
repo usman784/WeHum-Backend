@@ -6,6 +6,7 @@ import { RealtimeBus } from '../src/infra/realtime-bus';
 import { S3Service } from '../src/infra/s3';
 import { AnalyticsService, addDay, utcDay } from '../src/modules/analytics/analytics.service';
 import { PushService } from '../src/modules/push/push.service';
+import { RealtimeTicker } from '../src/realtime/ticker';
 import { RevenueCatClient } from '../src/modules/subscriptions/revenuecat.client';
 import { UserDataService } from '../src/modules/users-admin/user-data.service';
 import { membershipOf } from '../src/modules/users-admin/users.admin';
@@ -264,8 +265,16 @@ describe('P9 dashboard', () => {
   it('owner: live numbers, week of messages with gaps, top sessions, needs attention; moderator: the moderation slice only', async () => {
     const s = await sessionIn('Sleep');
     await q(`DELETE FROM meditations WHERE session_id = $1`, [s]); // plays from the analytics tests above
-    const u = await user();
-    for (let i = 0; i < 3; i++) await med(u, utcDay(Date.now()), { sessionId: s, completed: i < 2 });
+    const u = await user(), today = utcDay(Date.now());
+    const len = (await q<{ d: number }>(`SELECT duration_sec AS d FROM sessions WHERE id = $1`, [s]))[0]!.d;
+    // completion = listened to at least 90% (the app's own "completed" flag is not used)
+    await med(u, today, { sessionId: s, sec: len, completed: false });
+    await med(u, today, { sessionId: s, sec: Math.ceil(len * 0.9) });
+    await med(u, today, { sessionId: s, sec: Math.floor(len * 0.85), completed: true });
+    await med(u, today, { sessionId: s, sec: 30, counted: false }); // too short to count: not a play
+    const tester = await user({ guest: false }); await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [tester]);
+    const demo = await user({ email: 'top.k1@demo.wehum', guest: false });
+    for (let i = 0; i < 5; i++) { await med(tester, today, { sessionId: s, sec: len }); await med(demo, today, { sessionId: s, sec: len }); }
     const d = (await A(owner).get('/v1/admin/dashboard')).body.data;
     expect(d.kpis).toMatchObject({ liveNow: expect.any(Number), meditationsToday: expect.any(Number), payingMembers: expect.any(Number), inTrial: expect.any(Number), mrrUsd: expect.any(Number), library: { sessions: expect.any(Number), programs: expect.any(Number), themes: expect.any(Number) } });
     expect(d.dailyMessages).toHaveLength(7);
@@ -273,6 +282,18 @@ describe('P9 dashboard', () => {
     const top = d.topSessions.find((t: { id: string }) => t.id === s);
     expect(top).toMatchObject({ plays: 3 });
     expect(top.completion).toBeCloseTo(2 / 3, 5);
+    // Meditations today (page load and the live ticker) come from the same real, counted sits
+    const real = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM meditations m JOIN users x ON x.id = m.user_id WHERE m.counted AND m.started_at >= $1 AND NOT x.is_test_account AND coalesce(x.email,'') NOT LIKE '%@demo.wehum'`, [new Date(`${today}T00:00:00Z`)]))[0]!.n;
+    expect(d.kpis.meditationsToday).toBe(real);
+    expect((await app.get(RealtimeTicker).kpis()).meditationsToday).toBe(real);
+    // nothing before launch day counts
+    try {
+      await q(`UPDATE app_config SET value = jsonb_set(value, '{releaseDate}', to_jsonb($1::text)) WHERE key = 'main'`, [addDay(today, 1)]);
+      const pre = (await A(owner).get('/v1/admin/dashboard')).body.data;
+      expect(pre.topSessions).toEqual([]);
+      expect(pre.kpis.meditationsToday).toBe(0);
+      expect((await app.get(RealtimeTicker).kpis()).meditationsToday).toBe(0);
+    } finally { await q(`UPDATE app_config SET value = value - 'releaseDate' WHERE key = 'main'`); }
     expect(d.nextGroup).toMatchObject({ startsAt: expect.any(String), lengthMin: expect.any(Number) });
     expect(d.needsAttention.some((n: { kind: string }) => n.kind === 'founding')).toBe(true);
     const slim = (await A(mod).get('/v1/admin/dashboard')).body.data;

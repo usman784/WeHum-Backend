@@ -22,6 +22,7 @@ let redis: Redis;
 let presence: PresenceService, lobby: LobbyService, ticker: RealtimeTicker, live: LiveService, groupStart: GroupStartService;
 let events: BusEvent[];
 const q = async <T = Record<string, unknown>>(sql: string, args: unknown[] = []) => (await db.query(sql, args)).rows as T[];
+const sit = (uid: string) => q(`INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date) VALUES ($1,$2,'solo',now() - interval '11 minutes',now() - interval '1 minute',600,true,true,$3)`, [uuid(), uid, dayIso()]);
 const dayIso = (n = 0) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const total = async () => (await live.snapshot(dayIso())).total;
 const ev = (topic: string) => events.filter((e) => e.topic === topic).map((e) => e.payload as any); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -357,7 +358,8 @@ describe('P5 dashboard KPIs + vibration job', () => {
     await q(`INSERT INTO entitlements (user_id, active, product_id, period_type, expires_at) VALUES ($1, true, 'wehum_monthly', 'normal', now() - interval '1 day')`, [expired!.me.id]); // lapsed: not counted
     await redis.del('dash:subs');
     await q(`UPDATE offers SET taken = 214, cap = 1000, open = true WHERE id='founding'`);
-    await redis.set(K.medsToday(date), '321'); await redis.set(K.minsToday(date), '4020');
+    const base = await ticker.kpis();
+    for (let i = 0; i < 3; i++) await sit(t1!.me.id); // real, counted sits from the database (not the app's public counter)
     await start(uuid(), { country: 'DE' }); await start(uuid(), { country: 'US' });
     const sess = (await q<{ id: string }>(`SELECT id FROM sessions LIMIT 1`))[0]!.id;
     const author = await guest(app);
@@ -366,7 +368,7 @@ describe('P5 dashboard KPIs + vibration job', () => {
     }
     const k = await ticker.kpis();
     expect(k).toMatchObject({
-      liveNow: 2, meditationsToday: 321, minutesToday: 4020, payingMembers: 3, inTrial: 2,
+      liveNow: 2, meditationsToday: base.meditationsToday + 3, minutesToday: base.minutesToday + 30, payingMembers: 3, inTrial: 2,
       founding: { taken: 214, cap: 1000, open: true }, moderationOpen: 2,
     });
     expect(k.mrrUsd).toBeCloseTo(79 / 12 + 59 / 12 + 9.99, 1); // trials are not revenue yet
@@ -379,11 +381,12 @@ describe('P5 dashboard KPIs + vibration job', () => {
   it('dashboard:kpis is published when something changed, and kept for new subscribers', async () => {
     expect(await ticker.kpiTick()).toBe(true);
     expect(await ticker.kpiTick()).toBe(false); // same numbers (the clock is not a change)
-    await redis.set(K.medsToday(dayIso()), '999');
+    const n = (await ticker.kpis()).meditationsToday + 1;
+    await sit((await guest(app)).me.id);
     expect(await ticker.kpiTick()).toBe(true);
     await sleep(30);
-    expect(ev('dashboard:kpis').at(-1)).toMatchObject({ meditationsToday: 999 });
-    expect(JSON.parse((await redis.get(K.dashKpisLast))!).meditationsToday).toBe(999);
+    expect(ev('dashboard:kpis').at(-1)).toMatchObject({ meditationsToday: n });
+    expect(JSON.parse((await redis.get(K.dashKpisLast))!).meditationsToday).toBe(n);
   });
 
   it('recording a meditation moves the minutes-today and meditations-today counters', async () => {
