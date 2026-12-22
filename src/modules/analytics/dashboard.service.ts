@@ -8,6 +8,7 @@ import { GroupService } from '../today/group.service';
 import { SubscriptionsAdminService } from '../subscriptions/subscriptions.admin';
 import { AnalyticsService, addDay, utcDay } from './analytics.service';
 import { OnlineService } from '../../realtime/online.service';
+import { realOnline } from './real-users';
 
 /** The Dashboard (screen 01): numbers that are live, the week's messages, top meditations and what needs attention. */
 @Injectable()
@@ -38,7 +39,7 @@ export class DashboardService {
       this.redis.get(K.dashKpisLast).then((v) => (v ? (JSON.parse(v) as { silenceNow?: number; silenceCountries?: { c: string; n: number }[]; streaks7?: number; onlineNow?: number; onlineGuests?: number; onlineCountries?: { c: string; n: number }[]; onlineCities?: unknown[]; meditatingCities?: unknown[] }) : null)).catch(() => null),
     ]);
     // the leader counts who is online every 5 s; count here only when it has not yet (fresh start, tests)
-    const online = extras?.onlineNow !== undefined ? { total: extras.onlineNow, guests: extras.onlineGuests ?? 0, countries: extras.onlineCountries ?? [] } : await this.online.counts(now).catch(() => null);
+    const online = extras?.onlineNow !== undefined ? { total: extras.onlineNow, guests: extras.onlineGuests ?? 0, countries: extras.onlineCountries ?? [] } : await realOnline(this.online, this.db, now).catch(() => null);
     const byDate = new Map(messages.map((m) => [m.date, m]));
     const attention: Record<string, unknown>[] = [];
     if (open) attention.push(reported);

@@ -175,6 +175,22 @@ export class OnlineService {
     return { total, guests, countries };
   }
 
+  /** `counts` without the given online users (CMS numbers leave test and demo accounts out; the app's own numbers do not use this). */
+  async countsWithout(skip: string[], now = Date.now()): Promise<OnlineCounts> {
+    const all = await this.counts(now);
+    if (!skip.length) return all;
+    const metas = await this.redis.hmget(K.onlineMeta, ...skip);
+    let guests = all.guests;
+    const per = new Map(all.countries.map((c) => [c.c, c.n]));
+    for (const m of metas) {
+      const [c = HIDDEN_COUNTRY, g] = (m ?? `${HIDDEN_COUNTRY}|a`).split('|');
+      if (g === 'g') guests--;
+      if (per.has(c)) per.set(c, per.get(c)! - 1);
+    }
+    const countries = [...per.entries()].filter(([, n]) => n > 0).map(([c, n]) => ({ c, n })).sort((a, b) => b.n - a.n || a.c.localeCompare(b.c));
+    return { total: Math.max(0, all.total - skip.length), guests: Math.max(0, guests), countries };
+  }
+
   /** The CMS city map: where people are online and meditating, by city (top 50 each), straight from Redis. */
   async cities(now = Date.now(), limit = 50): Promise<{ online: CityCount[]; meditating: CityCount[] }> {
     const [on, med] = (await this.redis.eval(CITIES, 3, K.onlineZ, K.onlineCity, K.presenceZ, now - ONLINE_STALE_MS, now - PRESENCE_STALE_MS, limit)) as [string[], string[]];

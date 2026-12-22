@@ -43,7 +43,7 @@ export class AnalyticsAdminController {
   trends(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.trends(q.period, q.tz); }
 
   @AdminRoles(...CONTENT_ROLES) @Get('analytics/funnel')
-  funnel(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.funnel(q.period); }
+  funnel(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.funnel(q.period, q.tz); }
 
   @AdminRoles(...CONTENT_ROLES) @Get('analytics/retention')
   retention() { return this.analytics.retention(); }

@@ -263,6 +263,9 @@ describe('P6 admin APIs', () => {
     const live = await app.get(RealtimeTicker).kpis();
     expect(live.payingMembers).toBe(s.payingMembers.total); // the Dashboard's live number and the Subscriptions screen agree
     expect(live.mrrUsd).toBe(s.mrrUsd);
+    await app.get<{ del(k: string): Promise<number> }>(REDIS).del('users:counts');
+    const users = (await http(app).get('/v1/admin/users?limit=1', { token: editor })).body.meta.counts;
+    expect(users.paying).toBe(s.payingMembers.total); // the Users list says the same
   });
 
   it('members: tabs and cursor pages; events feed newest first', async () => {

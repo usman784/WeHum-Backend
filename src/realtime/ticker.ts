@@ -18,7 +18,7 @@ import { OnlineService, PUBLIC_CITY_MIN } from './online.service';
 import { PresenceService } from './presence.service';
 import { metrics } from '../infra/metrics';
 import { vibration } from './vibration';
-import { byRealUser } from '../modules/analytics/real-users';
+import { byRealUser, realOnline } from '../modules/analytics/real-users';
 import { payingStats } from '../modules/subscriptions/paying';
 
 /** Monthly value per product, used only for the dashboard's MRR estimate (RevenueCat stays the source of truth for money). */
@@ -139,7 +139,7 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
       this.db.select({ n: sql<number>`count(*)::int` }).from(dedications).where(NEEDS_REVIEW).then((r) => r[0]?.n ?? 0),
       this.live.silence(now).catch(() => null),
       this.sevenDayRuns(),
-      this.online.counts(now).catch(() => null),
+      realOnline(this.online, this.db, now).catch(() => null),
       this.online.cities(now).catch(() => null),
     ]);
     return {

@@ -9,6 +9,7 @@ import { AdminRoles } from '../../common/auth';
 import { AppError } from '../../common/errors';
 import { computeStreak } from '../me/streak';
 import { PAID_LIVE_SQL, paidLive } from '../entitlements/access';
+import { LIVE_ENTITLEMENT, REAL_ENTITLEMENT } from '../subscriptions/paying';
 import { localDate } from '../meditations/meditation.rules';
 import { clampLimit, decodeCursor, encodeCursor } from '../../common/pagination';
 import { Zod } from '../../common/zod';
@@ -74,7 +75,7 @@ export class UsersAdminService {
     const hit = await this.redis.get('users:counts').catch(() => null);
     if (hit) return JSON.parse(hit) as Record<string, number>;
     const [r] = (await this.db.execute<Record<string, number>>(sql`SELECT count(*)::int AS "all", count(*) FILTER (WHERE u.is_guest)::int AS guests, count(*) FILTER (WHERE NOT u.is_guest)::int AS accounts,
-        count(*) FILTER (WHERE ${member} AND e.period_type <> 'trial')::int AS paying, count(*) FILTER (WHERE ${member} AND e.period_type = 'trial')::int AS trial
+        count(*) FILTER (WHERE ${LIVE_ENTITLEMENT} AND ${REAL_ENTITLEMENT} AND e.product_id IS NOT NULL AND e.period_type <> 'trial')::int AS paying, count(*) FILTER (WHERE ${LIVE_ENTITLEMENT} AND ${REAL_ENTITLEMENT} AND e.product_id IS NOT NULL AND e.period_type = 'trial')::int AS trial
       FROM users u LEFT JOIN entitlements e ON e.user_id = u.id WHERE u.deleted_at IS NULL AND NOT u.is_test_account`)).rows;
     await this.redis.set('users:counts', JSON.stringify(r), 'EX', 30).catch(() => null);
     return r!;

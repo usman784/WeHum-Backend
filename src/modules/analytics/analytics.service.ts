@@ -83,11 +83,6 @@ export class AnalyticsService {
     return res.rows;
   }
 
-  private utcPeriod(period: number, now = Date.now()) {
-    const to = utcDay(now), from = addDay(to, -(period - 1));
-    return { from, to };
-  }
-
   /** The day `now` falls on in `tz` (YYYY-MM-DD). */
   private dayIn(now: number, tz: string) { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
 
@@ -186,26 +181,52 @@ export class AnalyticsService {
     };
   }
 
-  async funnel(period: number, now = Date.now()) {
-    const p = this.utcPeriod(period, now);
-    const rows = await this.days(p.from, p.to);
-    const total = Object.fromEntries(FUNNEL.map((k) => [k, rows.reduce((s, r) => s + Number(r.funnel[k] ?? 0), 0)])) as Funnel;
-    const base = total.installed;
-    return { period, from: p.from, to: p.to, steps: FUNNEL.map((k) => ({ key: k, count: total[k], share: base ? total[k] / base : null })) };
+  /**
+   * A cohort funnel: the real people who installed in the period (their first launch made the account) and, for each of them, whether
+   * they ever reached each step. Every step is a share of the same people, so a later step can never be larger than "installed".
+   * Uses the events the app really sends (`onboarding_complete`, `account_link`) and RevenueCat purchases.
+   */
+  async funnel(period: number, tz = 'UTC', now = Date.now()) {
+    const rel = await this.releaseDay();
+    const to = this.dayIn(now, tz);
+    let from = addDay(to, -(period - 1));
+    if (rel && rel > from) from = rel > to ? to : rel;
+    const f = this.start(from, tz), t = rel && rel > to ? f : this.start(addDay(to, 1), tz);
+    const [r] = (await this.db.execute<Funnel>(sql`WITH c AS (SELECT u.id, u.is_guest FROM users u WHERE u.created_at >= ${f} AND u.created_at < ${t} AND u.deleted_at IS NULL AND NOT ${isInternal('u')}),
+      s AS (SELECT c.id, c.is_guest,
+        EXISTS (SELECT 1 FROM analytics_events a WHERE a.user_id = c.id AND a.name IN ('onboarding_complete', 'intro_done')) AS intro,
+        EXISTS (SELECT 1 FROM user_stats us WHERE us.user_id = c.id AND us.first_meditation_at IS NOT NULL) AS med,
+        EXISTS (SELECT 1 FROM subscription_events e WHERE e.user_id = c.id AND e.type = 'INITIAL_PURCHASE' AND e.period_type = 'trial') AS trial,
+        EXISTS (SELECT 1 FROM subscription_events e WHERE e.user_id = c.id AND ((e.type = 'INITIAL_PURCHASE' AND e.period_type IN ('normal','intro')) OR e.type = 'RENEWAL')) AS paid,
+        EXISTS (SELECT 1 FROM analytics_events a WHERE a.user_id = c.id AND a.name IN ('account_link', 'account_saved')) AS linked
+      FROM c)
+      SELECT count(*)::int AS "installed", count(*) FILTER (WHERE intro)::int AS "introDone", count(*) FILTER (WHERE med)::int AS "firstMeditation",
+        count(*) FILTER (WHERE intro AND NOT trial AND NOT paid)::int AS "continuedFree", count(*) FILTER (WHERE trial)::int AS "trialStarted",
+        count(*) FILTER (WHERE linked OR NOT is_guest)::int AS "savedAccount", count(*) FILTER (WHERE paid)::int AS "paid" FROM s`)).rows;
+    const total = r ?? (Object.fromEntries(FUNNEL.map((k) => [k, 0])) as Funnel);
+    const base = Number(total.installed);
+    return { period, from, to, tz, steps: FUNNEL.map((k) => ({ key: k, count: Number(total[k]), share: base ? Number(total[k]) / base : null })) };
   }
 
-  /** D1 / D7 / D30: of the people who joined N days ago or earlier (within the window), the share who meditated exactly N days after joining. Cached 10 min. */
+  /**
+   * D1 / D7 / D30 (rolling): of the real people who joined at least N days ago (last 30 days of joiners old enough, never before the
+   * release date), the share who meditated again N days or more after joining. "Or more" keeps D1 ≥ D7 ≥ D30 for the same people,
+   * where "exactly on day N" jumped around with few users. Cached 10 min.
+   */
   async retention(now = Date.now()) {
     const key = `retention:${utcDay(now)}`;
     const hit = await this.redis.get(key).catch(() => null);
     if (hit) return JSON.parse(hit);
     const out: { day: number; cohort: number; retained: number; rate: number | null }[] = [];
+    const rel = await this.releaseDay();
     for (const n of [1, 7, 30]) {
-      const lastJoin = addDay(utcDay(now), -n), firstJoin = addDay(lastJoin, -29); // 30 daily cohorts that are old enough
-      const [row] = (await this.db.execute<{ cohort: number; retained: number }>(sql`
+      const lastJoin = addDay(utcDay(now), -n);
+      let firstJoin = addDay(lastJoin, -29); // 30 daily cohorts that are old enough
+      if (rel && rel > firstJoin) firstJoin = rel;
+      const [row] = firstJoin > lastJoin ? [{ cohort: 0, retained: 0 }] : (await this.db.execute<{ cohort: number; retained: number }>(sql`
         SELECT count(*)::int AS cohort,
-               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM meditations m WHERE m.user_id = u.id AND m.counted AND (m.started_at AT TIME ZONE 'UTC')::date = (u.created_at AT TIME ZONE 'UTC')::date + ${n}::int))::int AS retained
-        FROM users u WHERE NOT ${isInternal('u')} AND (u.created_at AT TIME ZONE 'UTC')::date BETWEEN ${firstJoin}::date AND ${lastJoin}::date`)).rows;
+               count(*) FILTER (WHERE EXISTS (SELECT 1 FROM meditations m WHERE m.user_id = u.id AND m.counted AND m.started_at >= u.created_at + make_interval(days => ${n}::int)))::int AS retained
+        FROM users u WHERE NOT ${isInternal('u')} AND u.deleted_at IS NULL AND (u.created_at AT TIME ZONE 'UTC')::date BETWEEN ${firstJoin}::date AND ${lastJoin}::date`)).rows;
       out.push({ day: n, cohort: row?.cohort ?? 0, retained: row?.retained ?? 0, rate: row?.cohort ? row.retained / row.cohort : null });
     }
     const res = { retention: out, at: new Date(now).toISOString() };

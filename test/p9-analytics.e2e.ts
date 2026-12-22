@@ -189,13 +189,41 @@ describe('P9 analytics reads', () => {
     } finally { await q(`UPDATE app_config SET value = value - 'releaseDate' WHERE key = 'main'`); }
   });
 
-  it('funnel steps as shares of installs; CSV export has one line per day', async () => {
-    await q(`DELETE FROM daily_aggregates WHERE date >= $1`, [addDay(today, -30)]);
-    for (let i = 0; i < 7; i++) await q(`INSERT INTO daily_aggregates (date, funnel) VALUES ($1,$2)`, [addDay(today, -i), JSON.stringify({ installed: 10, introDone: 8, firstMeditation: 5, continuedFree: 4, trialStarted: 2, savedAccount: 3, paid: 1 })]);
+  it('funnel is one group of people (who installed in the period): no step can be larger than installed; testers and demo accounts are left out', async () => {
+    await q(`UPDATE users SET created_at = created_at - interval '400 days' WHERE created_at > now() - interval '30 days'`); // only this test's people are new
+    const mk = async (o: { intro?: boolean; med?: boolean; trial?: boolean; paid?: boolean; saved?: boolean; email?: string } = {}) => {
+      const u = await user({ email: o.email ?? null, guest: !o.saved });
+      if (o.intro) await ev(u, 'onboarding_complete', today);
+      if (o.med) await q(`UPDATE user_stats SET first_meditation_at = now() WHERE user_id = $1`, [u]);
+      if (o.trial) await sub(uuid(), u, 'INITIAL_PURCHASE', today, { period: 'trial', price: 0 });
+      if (o.paid) await sub(uuid(), u, 'RENEWAL', today, { price: 79 });
+      return u;
+    };
+    await mk(); await mk({ intro: true }); await mk({ intro: true, med: true }); await mk({ intro: true, med: true, saved: true });
+    await mk({ intro: true, med: true, trial: true, paid: true, saved: true });
+    const t = await mk({ intro: true, med: true, paid: true }); await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [t]);
+    await mk({ intro: true, med: true, email: 'f@demo.wehum' });
     const f = (await A(owner).get('/v1/admin/analytics/funnel?period=7')).body.data;
-    expect(f.steps.map((s: { key: string }) => s.key)).toEqual(['installed', 'introDone', 'firstMeditation', 'continuedFree', 'trialStarted', 'savedAccount', 'paid']);
-    expect(f.steps[0]).toMatchObject({ count: 70, share: 1 });
+    const by = Object.fromEntries(f.steps.map((x: { key: string; count: number }) => [x.key, x.count]));
+    expect(f.steps.map((x: { key: string }) => x.key)).toEqual(['installed', 'introDone', 'firstMeditation', 'continuedFree', 'trialStarted', 'savedAccount', 'paid']);
+    expect(by).toEqual({ installed: 5, introDone: 4, firstMeditation: 3, continuedFree: 3, trialStarted: 1, savedAccount: 2, paid: 1 });
+    for (const x of f.steps) expect(x.count).toBeLessThanOrEqual(by.installed);
     expect(f.steps[1].share).toBeCloseTo(0.8, 5);
+  });
+
+  it('retention is rolling: of the same joiners, D1 ≥ D7 ≥ D30 can never be reversed by "exactly on that day"', async () => {
+    const redis = (await import('ioredis')).default; const r = new redis(process.env.REDIS_URL!); await r.del(`retention:${today}`); await r.quit();
+    const joined = addDay(today, -30); // old enough for D1, D7 and D30: the same people in all three
+    for (let i = 0; i < 4; i++) { const u = await user({ created: at(joined, 5), country: 'RR' }); if (i < 3) await med(u, addDay(joined, 25)); } // came back once, on day 25
+    const ret = (await A(owner).get('/v1/admin/analytics/retention')).body.data.retention as { day: number; rate: number }[];
+    const by = Object.fromEntries(ret.map((x) => [x.day, x.rate]));
+    expect(by[1]).toBeCloseTo(0.75, 5); // day 25 is "day 1 or later" (exactly-on-day-1 would have said 0)
+    expect(by[1]!).toBeGreaterThanOrEqual(by[7]!);
+    expect(by[7]!).toBeGreaterThanOrEqual(by[30]!);
+    await q(`DELETE FROM meditations WHERE user_id IN (SELECT id FROM users WHERE country = 'RR')`); await q(`DELETE FROM users WHERE country = 'RR'`); // keep the next test's windows clean
+  });
+
+  it('CSV export has one line per day and agrees with the page', async () => {
     const csv = await http(app).request('GET', '/v1/admin/analytics/export?period=7', { token: owner });
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.headers['content-disposition']).toContain('wehum-analytics-7d.csv');
