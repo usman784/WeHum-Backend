@@ -5,8 +5,9 @@ import { analyticsEvents, dailyAggregates } from '../../db/schema';
 import { AppError } from '../../common/errors';
 import type { AppUser } from '../../common/auth';
 import { DRIZZLE, type DB } from '../../infra/core.module';
-import { K, REDIS } from '../../infra/redis';
+import { REDIS } from '../../infra/redis';
 import { PushService } from '../push/push.service';
+import { byRealUser, isInternal } from './real-users';
 
 export interface EventIn { name: string; props?: Record<string, unknown>; at?: string; key?: string }
 const DAY = 86_400_000;
@@ -39,26 +40,21 @@ export class AnalyticsService {
     const from = new Date(`${date}T00:00:00Z`), to = new Date(from.getTime() + DAY);
     const r = (q: ReturnType<typeof sql>) => this.db.execute<Record<string, string | number | null>>(q).then((x) => x.rows);
     const [[med], [active], [newUsers], [trials], [paid], [cancel], [revenue], countries, themes, [funnelRow]] = await Promise.all([
-      r(sql`SELECT count(*) FILTER (WHERE counted)::int AS meditations, coalesce(sum(duration_sec) FILTER (WHERE counted), 0)::int / 60 AS minutes, count(*) FILTER (WHERE counted AND kind = 'group')::int AS grp FROM meditations WHERE started_at >= ${from} AND started_at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account)`),
-      r(sql`SELECT count(DISTINCT uid)::int AS n FROM (SELECT user_id AS uid FROM meditations WHERE started_at >= ${from} AND started_at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account) UNION SELECT user_id FROM analytics_events WHERE name = 'app_open' AND at >= ${from} AND at < ${to} AND user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account)) a`),
-      r(sql`SELECT count(*)::int AS n FROM users WHERE created_at >= ${from} AND created_at < ${to} AND NOT is_test_account`),
-      r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type = 'trial' AND event_at >= ${from} AND event_at < ${to}`),
-      r(sql`SELECT (
-        (SELECT count(*) FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type IN ('normal','intro') AND event_at >= ${from} AND event_at < ${to})
-        + (SELECT count(*) FROM subscription_events c WHERE c.type = 'RENEWAL' AND c.event_at >= ${from} AND c.event_at < ${to}
-            AND EXISTS (SELECT 1 FROM subscription_events t WHERE t.user_id = c.user_id AND t.type = 'INITIAL_PURCHASE' AND t.period_type = 'trial' AND t.event_at < c.event_at)
-            AND NOT EXISTS (SELECT 1 FROM subscription_events p WHERE p.user_id = c.user_id AND p.type = 'RENEWAL' AND p.event_at < c.event_at))
-        )::int AS n`),
-      r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'CANCELLATION' AND event_at >= ${from} AND event_at < ${to}`),
-      r(sql`SELECT coalesce(sum(price_usd), 0)::text AS n FROM subscription_events WHERE type IN ('INITIAL_PURCHASE','RENEWAL','NON_RENEWING_PURCHASE') AND price_usd > 0 AND event_at >= ${from} AND event_at < ${to}`),
-      r(sql`SELECT coalesce(country, '??') AS k, count(DISTINCT user_id)::int AS n FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account) GROUP BY 1`),
-      r(sql`SELECT t.name AS k, coalesce(sum(m.duration_sec), 0)::int / 60 AS n FROM meditations m JOIN sessions s ON s.id = m.session_id JOIN themes t ON t.id = s.theme_id WHERE m.counted AND m.started_at >= ${from} AND m.started_at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = m.user_id AND tu.is_test_account) GROUP BY 1`),
+      r(sql`SELECT count(*) FILTER (WHERE counted)::int AS meditations, coalesce(sum(duration_sec) FILTER (WHERE counted), 0)::int / 60 AS minutes, count(*) FILTER (WHERE counted AND kind = 'group')::int AS grp FROM meditations WHERE started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')}`),
+      r(sql`SELECT count(DISTINCT uid)::int AS n FROM (SELECT user_id AS uid FROM meditations WHERE started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')} UNION SELECT user_id FROM analytics_events WHERE name = 'app_open' AND at >= ${from} AND at < ${to} AND user_id IS NOT NULL AND ${byRealUser('user_id')}) a`),
+      r(sql`SELECT count(*)::int AS n FROM users u WHERE created_at >= ${from} AND created_at < ${to} AND NOT ${isInternal('u')}`),
+      r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type = 'trial' AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
+      r(this.paidSql(from, to)),
+      r(sql`SELECT count(*)::int AS n FROM subscription_events WHERE type = 'CANCELLATION' AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
+      r(sql`SELECT coalesce(sum(price_usd), 0)::text AS n FROM subscription_events WHERE type IN ('INITIAL_PURCHASE','RENEWAL','NON_RENEWING_PURCHASE') AND price_usd > 0 AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')}`),
+      r(sql`SELECT coalesce(country, '??') AS k, count(DISTINCT user_id)::int AS n FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')} GROUP BY 1`),
+      r(sql`SELECT t.name AS k, coalesce(sum(m.duration_sec), 0)::int / 60 AS n FROM meditations m JOIN sessions s ON s.id = m.session_id JOIN themes t ON t.id = s.theme_id WHERE m.counted AND m.started_at >= ${from} AND m.started_at < ${to} AND ${byRealUser('m.user_id')} GROUP BY 1`),
       r(sql`SELECT
-        (SELECT count(*) FROM users WHERE created_at >= ${from} AND created_at < ${to} AND NOT is_test_account)::int AS "installed",
-        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'intro_done' AND at >= ${from} AND at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account))::int AS "introDone",
-        (SELECT count(*) FROM user_stats WHERE first_meditation_at >= ${from} AND first_meditation_at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account))::int AS "firstMeditation",
-        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'continued_free' AND at >= ${from} AND at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account))::int AS "continuedFree",
-        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'account_saved' AND at >= ${from} AND at < ${to} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account))::int AS "savedAccount"`),
+        (SELECT count(*) FROM users u WHERE created_at >= ${from} AND created_at < ${to} AND NOT ${isInternal('u')})::int AS "installed",
+        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'intro_done' AND at >= ${from} AND at < ${to} AND ${byRealUser('user_id')})::int AS "introDone",
+        (SELECT count(*) FROM user_stats WHERE first_meditation_at >= ${from} AND first_meditation_at < ${to} AND ${byRealUser('user_id')})::int AS "firstMeditation",
+        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'continued_free' AND at >= ${from} AND at < ${to} AND ${byRealUser('user_id')})::int AS "continuedFree",
+        (SELECT count(DISTINCT user_id) FROM analytics_events WHERE name = 'account_saved' AND at >= ${from} AND at < ${to} AND ${byRealUser('user_id')})::int AS "savedAccount"`),
     ]);
     const peak = Math.max(Number(await this.redis.get(`live:peak:${date}`)) || 0, 0);
     const values = {
@@ -87,47 +83,111 @@ export class AnalyticsService {
     return res.rows;
   }
 
-  private period(period: number, now = Date.now()) {
+  private utcPeriod(period: number, now = Date.now()) {
     const to = utcDay(now), from = addDay(to, -(period - 1));
-    return { from, to, prevFrom: addDay(from, -period), prevTo: addDay(from, -1) };
+    return { from, to };
   }
 
-  async trends(period: number, now = Date.now()) {
-    const p = this.period(period, now);
-    const [cur, prev, distinct] = await Promise.all([this.days(p.from, p.to), this.days(p.prevFrom, p.prevTo), this.distinctActive(p.from, p.to, p.prevFrom, p.prevTo)]);
-    const sum = <K extends keyof (typeof cur)[number]>(rows: typeof cur, k: K) => rows.reduce((s, r) => s + Number(r[k]), 0);
+  /** The day `now` falls on in `tz` (YYYY-MM-DD). */
+  private dayIn(now: number, tz: string) { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now); }
+
+  /** Numbers count from the day the app went live (Settings → release date); nothing earlier is shown. */
+  private async releaseDay(): Promise<string | null> {
+    const r = await this.db.execute<{ v: string | null }>(sql`SELECT value->>'releaseDate' AS v FROM app_config WHERE key = 'main'`);
+    return r.rows[0]?.v ?? null;
+  }
+
+  /** Start of local day `d` in `tz` as a timestamp expression. */
+  private start(d: string, tz: string) { return sql`(${d}::date::timestamp AT TIME ZONE ${tz})`; }
+
+  /** Distinct real people active in the local days [a, b]: they meditated or opened the app (each person once, however many days). */
+  private async distinct(a: string, b: string, tz: string, rel: string | null) {
+    const lo = rel && rel > a ? rel : a;
+    if (lo > b) return null;
+    const r = await this.db.execute<{ n: number }>(sql`SELECT count(DISTINCT uid)::int AS n FROM (
+      SELECT user_id AS uid FROM meditations WHERE started_at >= ${this.start(lo, tz)} AND started_at < ${this.start(addDay(b, 1), tz)} AND ${byRealUser('user_id')}
+      UNION SELECT user_id FROM analytics_events WHERE name = 'app_open' AND user_id IS NOT NULL AND at >= ${this.start(lo, tz)} AND at < ${this.start(addDay(b, 1), tz)} AND ${byRealUser('user_id')}) a`);
+    return r.rows[0]?.n ?? 0;
+  }
+
+  /** Totals for the local days [a, b]. */
+  private async totals(a: string, b: string, tz: string, rel: string | null) {
+    const lo = rel && rel > a ? rel : a;
+    if (lo > b) return null;
+    const from = this.start(lo, tz), to = this.start(addDay(b, 1), tz);
+    const [m] = (await this.db.execute<{ meditations: number; minutes: number }>(sql`SELECT count(*) FILTER (WHERE counted)::int AS meditations, (coalesce(sum(duration_sec) FILTER (WHERE counted), 0) / 60)::int AS minutes FROM meditations WHERE started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')}`)).rows;
+    const [p] = (await this.db.execute<{ n: number }>(this.paidSql(from, to))).rows;
+    return { meditations: m?.meditations ?? 0, minutes: m?.minutes ?? 0, newPaid: p?.n ?? 0 };
+  }
+
+  /**
+   * New paying members: real store purchases only (a trial that converts counts once, when it first pays). Free gifts, founding grants and
+   * website members come from RevenueCat as promotional, are not purchases and never appear here.
+   */
+  private paidSql(from: unknown, to: unknown) {
+    return sql`SELECT (
+      (SELECT count(*) FROM subscription_events WHERE type = 'INITIAL_PURCHASE' AND period_type IN ('normal','intro') AND event_at >= ${from} AND event_at < ${to} AND ${byRealUser('user_id')})
+      + (SELECT count(*) FROM subscription_events c WHERE c.type = 'RENEWAL' AND c.event_at >= ${from} AND c.event_at < ${to} AND ${byRealUser('c.user_id')}
+          AND EXISTS (SELECT 1 FROM subscription_events t WHERE t.user_id = c.user_id AND t.type = 'INITIAL_PURCHASE' AND t.period_type = 'trial' AND t.event_at < c.event_at)
+          AND NOT EXISTS (SELECT 1 FROM subscription_events p WHERE p.user_id = c.user_id AND p.type = 'RENEWAL' AND p.event_at < c.event_at))
+      )::int AS n`;
+  }
+
+  async trends(period: number, tz = 'UTC', now = Date.now()) {
+    const rel = await this.releaseDay();
+    const to = this.dayIn(now, tz);
+    let from = addDay(to, -(period - 1));
+    const clamped = !!rel && rel > from;
+    if (clamped) from = rel! > to ? to : rel!;
+    const len = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY) + 1;
+    const prevFrom = addDay(from, -len), prevTo = addDay(from, -1);
+    const f = this.start(from, tz), t = this.start(addDay(to, 1), tz);
+    const real = (c: string) => byRealUser(c);
+    const rows = <T>(q: ReturnType<typeof sql>) => this.db.execute(q).then((r) => r.rows as T[]);
+    const [med, active, newUsers, themes, countries, peak, cur, prev, uCur, uPrev, dau, dauPrev, wau, wauPrev, mau, mauPrev] = await Promise.all([
+      rows<{ d: string; grp: number; total: number; minutes: number }>(sql`SELECT (started_at AT TIME ZONE ${tz})::date::text AS d, count(*) FILTER (WHERE counted)::int AS total, count(*) FILTER (WHERE counted AND kind = 'group')::int AS grp, (coalesce(sum(duration_sec) FILTER (WHERE counted), 0) / 60)::int AS minutes FROM meditations WHERE started_at >= ${f} AND started_at < ${t} AND ${real('user_id')} GROUP BY 1`),
+      rows<{ d: string; n: number }>(sql`SELECT d, count(DISTINCT uid)::int AS n FROM (
+        SELECT user_id AS uid, (started_at AT TIME ZONE ${tz})::date::text AS d FROM meditations WHERE started_at >= ${f} AND started_at < ${t} AND ${real('user_id')}
+        UNION SELECT user_id, (at AT TIME ZONE ${tz})::date::text FROM analytics_events WHERE name = 'app_open' AND user_id IS NOT NULL AND at >= ${f} AND at < ${t} AND ${real('user_id')}) a GROUP BY d`),
+      rows<{ d: string; n: number }>(sql`SELECT (created_at AT TIME ZONE ${tz})::date::text AS d, count(*)::int AS n FROM users u WHERE created_at >= ${f} AND created_at < ${t} AND NOT ${isInternal('u')} GROUP BY 1`),
+      rows<{ k: string; n: number }>(sql`SELECT th.name AS k, (coalesce(sum(m.duration_sec), 0) / 60)::int AS n FROM meditations m JOIN sessions s ON s.id = m.session_id JOIN themes th ON th.id = s.theme_id WHERE m.counted AND m.started_at >= ${f} AND m.started_at < ${t} AND ${real('m.user_id')} GROUP BY 1`),
+      rows<{ k: string; n: number }>(sql`SELECT coalesce(country, '??') AS k, count(DISTINCT user_id)::int AS n FROM meditations WHERE counted AND started_at >= ${f} AND started_at < ${t} AND ${real('user_id')} GROUP BY 1`),
+      rows<{ n: number }>(sql`SELECT coalesce(max(peak_live), 0)::int AS n FROM daily_aggregates WHERE date >= ${from}::date AND date <= ${to}::date`),
+      this.totals(from, to, tz, rel), clamped ? null : this.totals(prevFrom, prevTo, tz, rel),
+      this.distinct(from, to, tz, rel), clamped ? null : this.distinct(prevFrom, prevTo, tz, rel),
+      this.distinct(to, to, tz, rel), this.distinct(addDay(to, -1), addDay(to, -1), tz, rel),
+      this.distinct(addDay(to, -6), to, tz, rel), this.distinct(addDay(to, -13), addDay(to, -7), tz, rel),
+      this.distinct(addDay(to, -29), to, tz, rel), this.distinct(addDay(to, -59), addDay(to, -30), tz, rel),
+    ]);
     const kpi = (value: number | null, previous: number | null) => ({ value, previous, deltaPct: value !== null && previous ? Math.round(((value - previous) / previous) * 1000) / 10 : null });
-    const avg = (rows: typeof cur) => { const m = sum(rows, 'meditations'); return m ? Math.round((sum(rows, 'minutes') / m) * 10) / 10 : null; };
-    const themes = new Map<string, number>(), countries = new Map<string, number>();
-    for (const r of cur) { for (const [k, v] of Object.entries(r.by_theme)) themes.set(k, (themes.get(k) ?? 0) + v); for (const [k, v] of Object.entries(r.countries)) countries.set(k, (countries.get(k) ?? 0) + v); }
-    const top = (m: Map<string, number>, n: number) => {
-      const all = [...m.entries()].sort((a, b) => b[1] - a[1]); const total = all.reduce((s, [, v]) => s + v, 0);
+    const avg = (x: { meditations: number; minutes: number } | null) => (x && x.meditations ? Math.round((x.minutes / x.meditations) * 10) / 10 : null);
+    const medBy = new Map(med.map((r) => [r.d, r])), actBy = new Map(active.map((r) => [r.d, r.n])), newBy = new Map(newUsers.map((r) => [r.d, r.n]));
+    const perDay = Array.from({ length: len }, (_, i) => {
+      const date = addDay(from, i), m = medBy.get(date);
+      return { date, solo: (m?.total ?? 0) - (m?.grp ?? 0), group: m?.grp ?? 0, minutes: m?.minutes ?? 0, activeUsers: actBy.get(date) ?? 0, newUsers: newBy.get(date) ?? 0 };
+    });
+    const top = (list: { k: string; n: number }[], n: number) => {
+      const all = list.map((x) => [x.k, Number(x.n)] as const).sort((a, b) => b[1] - a[1]); const total = all.reduce((s, [, v]) => s + v, 0);
       const head = all.slice(0, n).map(([name, value]) => ({ name, value, share: total ? value / total : 0 }));
       const rest = all.slice(n).reduce((s, [, v]) => s + v, 0);
       return rest ? [...head, { name: 'Other', value: rest, share: rest / total }] : head;
     };
     return {
-      period, from: p.from, to: p.to, tz: 'UTC',
+      period, from, to, tz, launchedFrom: rel,
       kpis: {
-        activeUsers: kpi(distinct.cur, distinct.prev), meditations: kpi(sum(cur, 'meditations'), sum(prev, 'meditations')), minutes: kpi(sum(cur, 'minutes'), sum(prev, 'minutes')),
-        avgLengthMin: kpi(avg(cur), avg(prev)), newPaying: kpi(sum(cur, 'new_paid'), sum(prev, 'new_paid')),
+        activeUsers: kpi(uCur, uPrev), meditations: kpi(cur?.meditations ?? 0, prev?.meditations ?? null), minutes: kpi(cur?.minutes ?? 0, prev?.minutes ?? null),
+        avgLengthMin: kpi(avg(cur), avg(prev)), newPaying: kpi(cur?.newPaid ?? 0, prev?.newPaid ?? null),
+        dau: kpi(dau, dauPrev), wau: kpi(wau, wauPrev), mau: kpi(mau, mauPrev),
       },
-      perDay: cur.map((r) => ({ date: r.date, solo: r.meditations - r.group_meditations, group: r.group_meditations, minutes: r.minutes, activeUsers: r.active_users, newUsers: r.new_users })),
-      byTheme: top(themes, 5).map((t) => ({ theme: t.name, minutes: t.value, share: t.share })),
+      perDay,
+      byTheme: top(themes, 5).map((x) => ({ theme: x.name, minutes: x.value, share: x.share })),
       countries: top(countries, 4).map((c) => ({ country: c.name, members: c.value, share: c.share })),
-      peakLive: Math.max(0, ...cur.map((r) => r.peak_live)),
+      peakLive: peak[0]?.n ?? 0,
     };
   }
 
-  /** Distinct people over the whole period (a sum of daily numbers would count the same person many times). */
-  private async distinctActive(from: string, to: string, pFrom: string, pTo: string) {
-    const q = (a: string, b: string) => this.db.execute<{ n: number }>(sql`SELECT count(DISTINCT user_id)::int AS n FROM meditations WHERE started_at >= ${new Date(`${a}T00:00:00Z`)} AND started_at < ${new Date(Date.parse(`${b}T00:00:00Z`) + DAY)} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = user_id AND tu.is_test_account)`).then((r) => r.rows[0]?.n ?? 0);
-    const [cur, prev] = await Promise.all([q(from, to), q(pFrom, pTo)]);
-    return { cur, prev };
-  }
-
   async funnel(period: number, now = Date.now()) {
-    const p = this.period(period, now);
+    const p = this.utcPeriod(period, now);
     const rows = await this.days(p.from, p.to);
     const total = Object.fromEntries(FUNNEL.map((k) => [k, rows.reduce((s, r) => s + Number(r.funnel[k] ?? 0), 0)])) as Funnel;
     const base = total.installed;
@@ -145,7 +205,7 @@ export class AnalyticsService {
       const [row] = (await this.db.execute<{ cohort: number; retained: number }>(sql`
         SELECT count(*)::int AS cohort,
                count(*) FILTER (WHERE EXISTS (SELECT 1 FROM meditations m WHERE m.user_id = u.id AND m.counted AND (m.started_at AT TIME ZONE 'UTC')::date = (u.created_at AT TIME ZONE 'UTC')::date + ${n}::int))::int AS retained
-        FROM users u WHERE NOT u.is_test_account AND (u.created_at AT TIME ZONE 'UTC')::date BETWEEN ${firstJoin}::date AND ${lastJoin}::date`)).rows;
+        FROM users u WHERE NOT ${isInternal('u')} AND (u.created_at AT TIME ZONE 'UTC')::date BETWEEN ${firstJoin}::date AND ${lastJoin}::date`)).rows;
       out.push({ day: n, cohort: row?.cohort ?? 0, retained: row?.retained ?? 0, rate: row?.cohort ? row.retained / row.cohort : null });
     }
     const res = { retention: out, at: new Date(now).toISOString() };
@@ -153,11 +213,10 @@ export class AnalyticsService {
     return res;
   }
 
-  async exportCsv(period: number, now = Date.now()) {
-    const p = this.period(period, now);
-    const rows = await this.days(p.from, p.to);
-    const head = ['date', 'meditations', 'solo', 'group', 'minutes', 'active_users', 'new_users', 'new_trials', 'new_paid', 'cancellations', 'revenue_usd', 'peak_live'];
-    return [head.join(','), ...rows.map((r) => [r.date, r.meditations, r.meditations - r.group_meditations, r.group_meditations, r.minutes, r.active_users, r.new_users, r.new_trials, r.new_paid, r.cancellations, r.revenue_usd, r.peak_live].join(','))].join('\n') + '\n';
+  async exportCsv(period: number, tz = 'UTC', now = Date.now()) {
+    const t = await this.trends(period, tz, now);
+    const head = ['date', 'meditations', 'solo', 'group', 'minutes', 'active_users', 'new_users'];
+    return [head.join(','), ...t.perDay.map((r) => [r.date, r.solo + r.group, r.solo, r.group, r.minutes, r.activeUsers, r.newUsers].join(','))].join('\n') + '\n';
   }
 
   /** Aggregates for the dashboard's "vs last Thursday" and top sessions (live from meditations: small ranges, indexed). */
@@ -166,14 +225,14 @@ export class AnalyticsService {
     const res = await this.db.execute<{ id: string; title: string; theme: string | null; plays: number; completion: number | null }>(sql`
       SELECT s.id, s.title, t.name AS theme, count(*)::int AS plays, avg(CASE WHEN m.completed THEN 1.0 ELSE 0.0 END)::float AS completion
       FROM meditations m JOIN sessions s ON s.id = m.session_id LEFT JOIN themes t ON t.id = s.theme_id
-      WHERE m.started_at >= ${since} AND NOT EXISTS (SELECT 1 FROM users tu WHERE tu.id = m.user_id AND tu.is_test_account) GROUP BY s.id, s.title, t.name ORDER BY plays DESC LIMIT ${limit}`);
+      WHERE m.started_at >= ${since} AND ${byRealUser('m.user_id')} GROUP BY s.id, s.title, t.name ORDER BY plays DESC LIMIT ${limit}`);
     return res.rows;
   }
 
+  /** Real meditations on one UTC day (test and demo accounts left out), straight from the database so it agrees with Analytics. */
   async medsOn(date: string): Promise<number> {
-    const live = Number(await this.redis.get(K.medsToday(date)));
-    if (live) return live;
-    const [r] = (await this.db.execute<{ n: number }>(sql`SELECT meditations AS n FROM daily_aggregates WHERE date = ${date}`)).rows;
+    const from = new Date(`${date}T00:00:00Z`), to = new Date(from.getTime() + DAY);
+    const [r] = (await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM meditations WHERE counted AND started_at >= ${from} AND started_at < ${to} AND ${byRealUser('user_id')}`)).rows;
     return r?.n ?? 0;
   }
 

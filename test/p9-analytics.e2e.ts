@@ -129,31 +129,65 @@ describe('P9 rollup math', () => {
 
 describe('P9 analytics reads', () => {
   const today = utcDay(Date.now());
-  it('trends: totals, change against the period before, per day solo/group, themes top 5 + other, countries', async () => {
-    await q(`DELETE FROM daily_aggregates WHERE date >= $1`, [addDay(today, -30)]);
-    const seed = async (date: string, m: number, grp: number, mins: number, paid: number, themes: Record<string, number>, countries: Record<string, number>) =>
-      q(`INSERT INTO daily_aggregates (date, meditations, group_meditations, minutes, active_users, new_users, new_paid, by_theme, countries, peak_live, funnel) VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10)`,
-        [date, m, grp, mins, m, paid, JSON.stringify(themes), JSON.stringify(countries), 10, JSON.stringify({ installed: 10, introDone: 8, firstMeditation: 5, continuedFree: 4, trialStarted: 2, savedAccount: 3, paid: paid })]);
-    for (let i = 0; i < 7; i++) await seed(addDay(today, -i), 100, 20, 800, 1, { Sleep: 300, Breathing: 200, A: 100, B: 100, C: 50, D: 30, E: 20 }, { DE: 60, US: 40, GB: 20, AT: 10, FR: 10 });
-    for (let i = 7; i < 14; i++) await seed(addDay(today, -i), 50, 10, 400, 2, { Sleep: 100 }, { DE: 10 });
-    const u = await user(); for (let i = 0; i < 7; i++) await med(u, addDay(today, -i)); // one real person, active all 7 days
+  it('trends: real people only (no test or demo accounts), DAU/WAU/MAU count each person once, per day solo/group, themes top 5 + other, countries', async () => {
+    await q(`DELETE FROM meditations WHERE started_at >= $1`, [at(addDay(today, -40))]);
+    await q(`DELETE FROM analytics_events WHERE at >= $1`, [at(addDay(today, -40))]);
+    await q(`DELETE FROM subscription_events WHERE event_at >= $1`, [at(addDay(today, -40))]);
+    const r1 = await user({ email: 'real1@example.com', guest: false }), r2 = await user({ email: 'real2@example.com', guest: false });
+    const tester = await user({ guest: false }); await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [tester]);
+    const demo = await user({ email: 'maria.k1@demo.wehum', guest: false });
+    for (let i = 0; i < 7; i++) await med(r1, addDay(today, -i));
+    await med(r1, today); await med(r1, today); // three sits today, still one person
+    await med(r1, today, { kind: 'group' });
+    await med(r1, addDay(today, -8)); await med(r1, addDay(today, -9)); // the 7 days before
+    for (const u of [tester, demo]) { await med(u, today, { country: 'US' }); await med(u, addDay(today, -2), { country: 'US' }); await ev(u, 'app_open', today); }
+    await ev(r2, 'app_open', today); await ev(r2, 'app_open', today);
+    await med(r1, today, { sessionId: await sessionIn('Sleep'), sec: 600 });
+    await sub(uuid(), r1, 'INITIAL_PURCHASE', today, { price: 79 });
+    await sub(uuid(), tester, 'INITIAL_PURCHASE', today, { price: 79 });
+    await sub(uuid(), demo, 'INITIAL_PURCHASE', today, { price: 79 });
     const t = (await A(editor).get('/v1/admin/analytics?period=7')).body.data;
     expect(t).toMatchObject({ period: 7, tz: 'UTC', from: addDay(today, -6), to: today });
-    expect(t.kpis.meditations).toMatchObject({ value: 700, previous: 350, deltaPct: 100 });
-    expect(t.kpis.minutes).toMatchObject({ value: 5600, previous: 2800 });
-    expect(t.kpis.avgLengthMin).toMatchObject({ value: 8, previous: 8, deltaPct: 0 });
-    expect(t.kpis.newPaying).toMatchObject({ value: 7, previous: 14, deltaPct: -50 });
-    expect(t.kpis.activeUsers.value).toBe(1); // distinct people, not a sum of days
+    expect(t.kpis.meditations).toMatchObject({ value: 11, previous: 2 }); // 7 daily + 2 more today + 1 group + 1 themed; testers and demo left out
+    expect(t.kpis.minutes.value).toBe(110);
+    expect(t.kpis.newPaying.value).toBe(1); // the tester and the demo purchase are not counted
+    expect(t.kpis.activeUsers).toMatchObject({ value: 2, previous: 1 }); // distinct people, not a sum of days
+    expect(t.kpis.dau).toMatchObject({ value: 2 }); // r1 (several sits) and r2 (two opens) count once each
+    expect(t.kpis.wau.value).toBe(2);
+    expect(t.kpis.mau.value).toBe(2);
     expect(t.perDay).toHaveLength(7);
-    expect(t.perDay.at(-1)).toMatchObject({ date: today, solo: 80, group: 20 });
-    expect(t.byTheme.map((x: { theme: string }) => x.theme)).toEqual(['Sleep', 'Breathing', 'A', 'B', 'C', 'Other']);
-    expect(t.byTheme[0]).toMatchObject({ minutes: 2100 });
-    expect(t.byTheme.reduce((s: number, x: { share: number }) => s + x.share, 0)).toBeCloseTo(1, 5);
-    expect(t.countries.map((c: { country: string }) => c.country)).toEqual(['DE', 'US', 'GB', 'AT', 'Other']);
-    expect(t.peakLive).toBe(10);
+    expect(t.perDay.at(-1)).toMatchObject({ date: today, solo: 4, group: 1, activeUsers: 2 });
+    expect(t.countries.map((c: { country: string }) => c.country)).toEqual(['DE']); // US only came from the tester and the demo account
+    expect(t.byTheme.map((x: { theme: string }) => x.theme)).toEqual(['Sleep']);
+    expect(t.byTheme.reduce((x: number, y: { share: number }) => x + y.share, 0)).toBeCloseTo(1, 5);
+  });
+
+  it('days follow the time zone asked for; an unknown zone is refused', async () => {
+    const u = await user({ email: 'tz@example.com', guest: false });
+    // 20:00 UTC the day before is already 01:30 of the next day in India
+    await q(`INSERT INTO meditations (id, user_id, kind, started_at, ended_at, duration_sec, counted, completed, local_date, country) VALUES ($1,$2,'solo',$3,$4,600,true,true,$5,'IN')`, [uuid(), u, new Date(`${addDay(today, -1)}T20:00:00Z`), new Date(`${addDay(today, -1)}T20:10:00Z`), today]);
+    const utc = (await A(editor).get('/v1/admin/analytics?period=7')).body.data;
+    const india = (await A(editor).get('/v1/admin/analytics?period=7&tz=Asia/Kolkata')).body.data;
+    expect(india.tz).toBe('Asia/Kolkata');
+    const solo = (t: { perDay: { date: string; solo: number }[] }, d: string) => t.perDay.find((x) => x.date === d)?.solo ?? 0;
+    expect(solo(utc, addDay(today, -1))).toBe(solo(india, addDay(today, -1)) + 1);
+    expect(india.to).toBe(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(Date.now()));
+    expect((await A(editor).get('/v1/admin/analytics?period=7&tz=Mars/Base')).status).toBe(400);
+  });
+
+  it('numbers count from the day the app went live: nothing earlier, and no "before" to compare with', async () => {
+    await q(`UPDATE app_config SET value = jsonb_set(value, '{releaseDate}', to_jsonb($1::text)) WHERE key = 'main'`, [today]);
+    try {
+      const t = (await A(editor).get('/v1/admin/analytics?period=30')).body.data;
+      expect(t).toMatchObject({ from: today, to: today, launchedFrom: today });
+      expect(t.perDay).toHaveLength(1);
+      expect(t.kpis.meditations.previous).toBeNull();
+    } finally { await q(`UPDATE app_config SET value = value - 'releaseDate' WHERE key = 'main'`); }
   });
 
   it('funnel steps as shares of installs; CSV export has one line per day', async () => {
+    await q(`DELETE FROM daily_aggregates WHERE date >= $1`, [addDay(today, -30)]);
+    for (let i = 0; i < 7; i++) await q(`INSERT INTO daily_aggregates (date, funnel) VALUES ($1,$2)`, [addDay(today, -i), JSON.stringify({ installed: 10, introDone: 8, firstMeditation: 5, continuedFree: 4, trialStarted: 2, savedAccount: 3, paid: 1 })]);
     const f = (await A(owner).get('/v1/admin/analytics/funnel?period=7')).body.data;
     expect(f.steps.map((s: { key: string }) => s.key)).toEqual(['installed', 'introDone', 'firstMeditation', 'continuedFree', 'trialStarted', 'savedAccount', 'paid']);
     expect(f.steps[0]).toMatchObject({ count: 70, share: 1 });
@@ -162,9 +196,11 @@ describe('P9 analytics reads', () => {
     expect(csv.headers['content-type']).toContain('text/csv');
     expect(csv.headers['content-disposition']).toContain('wehum-analytics-7d.csv');
     const lines = String(csv.body).trim().split('\n');
-    expect(lines[0]).toBe('date,meditations,solo,group,minutes,active_users,new_users,new_trials,new_paid,cancellations,revenue_usd,peak_live');
+    expect(lines[0]).toBe('date,meditations,solo,group,minutes,active_users,new_users');
     expect(lines).toHaveLength(8);
     expect(lines.at(-1)!.startsWith(today)).toBe(true);
+    const t = (await A(owner).get('/v1/admin/analytics?period=7')).body.data;
+    expect(lines.slice(1).reduce((n, l) => n + Number(l.split(',')[1]), 0)).toBe(t.kpis.meditations.value); // the CSV and the page agree
   });
 
   it('retention: D1, D7 and D30 of people who joined that long ago', async () => {
@@ -184,9 +220,8 @@ describe('P9 analytics reads', () => {
     expect(by[30].cohort).toBeGreaterThanOrEqual(4);
   });
 
-  it('periods and roles: only 7, 14, 30, 90; UTC only; moderators have no analytics', async () => {
+  it('periods and roles: only 7, 14, 30, 90; moderators have no analytics', async () => {
     expect((await A(owner).get('/v1/admin/analytics?period=5')).status).toBe(400);
-    expect((await A(owner).get('/v1/admin/analytics?period=7&tz=Europe/Berlin')).status).toBe(400);
     expect((await A(mod).get('/v1/admin/analytics?period=7')).status).toBe(403);
     expect((await A(mod).get('/v1/admin/analytics/funnel')).status).toBe(403);
     expect((await A(editor).get('/v1/admin/analytics?period=90')).status).toBe(200);
@@ -196,6 +231,7 @@ describe('P9 analytics reads', () => {
 describe('P9 dashboard', () => {
   it('owner: live numbers, week of messages with gaps, top sessions, needs attention; moderator: the moderation slice only', async () => {
     const s = await sessionIn('Sleep');
+    await q(`DELETE FROM meditations WHERE session_id = $1`, [s]); // plays from the analytics tests above
     const u = await user();
     for (let i = 0; i < 3; i++) await med(u, utcDay(Date.now()), { sessionId: s, completed: i < 2 });
     const d = (await A(owner).get('/v1/admin/dashboard')).body.data;

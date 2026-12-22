@@ -23,6 +23,7 @@ import { AuthService } from '../auth/auth.service';
 import { EntitlementService } from '../entitlements/entitlement.service';
 import { toCsv } from '../users-admin/user-data.service';
 import { FOUNDING_TEMPLATE, parseFounding } from './founding.import';
+import { payingStats } from './paying';
 
 const Tabs = ['all', 'trial', 'annual', 'monthly', 'problem', 'cancelled'] as const;
 const MembersQuery = z.object({ tab: z.enum(Tabs).default('all'), ...cursorQuery });
@@ -44,6 +45,8 @@ const IdP = new Zod(IdParam);
 
 /** Added from the website (CMS "Add member") or a Podia founding buyer: shown as "Website", not "Gift". */
 const WEBSITE_MEMBER = sql<boolean>`(exists (select 1 from website_memberships w where w.user_id = ${entitlements.userId}) or exists (select 1 from founding_grants g where g.email = lower(${users.email})))`;
+/** A real person's store subscription: no test/demo account, nothing gifted (see paying.ts). */
+const REAL_E = sql`(${entitlements.store} is distinct from 'promotional' and not exists (select 1 from users tu where tu.id = ${entitlements.userId} and (tu.is_test_account or coalesce(tu.email, '') like '%@demo.wehum')))`;
 const isMonthly = sql`${entitlements.productId} ilike '%monthly%'`;
 const live = sql`${entitlements.active} and (${entitlements.expiresAt} is null or ${entitlements.expiresAt} > now())`;
 
@@ -61,24 +64,22 @@ export class SubscriptionsAdminService {
         annualPaying: sql<number>`count(*) filter (where ${live} and ${entitlements.periodType} <> 'trial' and not ${entitlements.isFounding} and not ${isMonthly})::int`,
         cancelled: sql<number>`count(*) filter (where not ${entitlements.willRenew} and ${entitlements.productId} is not null and ${entitlements.store} <> 'promotional')::int`,
         problems: sql<number>`count(*) filter (where ${entitlements.billingIssue})::int`,
-      }).from(entitlements).then((r) => r[0]!),
+      }).from(entitlements).where(REAL_E).then((r) => r[0]!),
       this.db.select().from(offers).where(eq(offers.id, 'founding')).then((r) => r[0]),
       this.db.execute<{ product: string; price: string }>(sql`SELECT DISTINCT ON (product_id) product_id AS product, price_usd::text AS price FROM subscription_events WHERE price_usd > 0 AND product_id IS NOT NULL ORDER BY product_id, event_at DESC`),
       this.db.execute<{ started: number; converted: number }>(sql`
         SELECT count(DISTINCT t.user_id)::int AS started,
                count(DISTINCT t.user_id) FILTER (WHERE EXISTS (SELECT 1 FROM subscription_events c WHERE c.user_id = t.user_id AND c.type = 'RENEWAL' AND c.period_type = 'normal' AND c.event_at > t.event_at))::int AS converted
         FROM subscription_events t WHERE t.type = 'INITIAL_PURCHASE' AND t.period_type = 'trial' AND t.event_at > now() - interval '30 days'`),
-      this.db.select({ product: entitlements.productId, n: sql<number>`count(*) filter (where ${live})::int` }).from(entitlements).where(sql`${entitlements.productId} is not null and ${entitlements.store} is distinct from 'promotional'`).groupBy(entitlements.productId),
+      this.db.select({ product: entitlements.productId, n: sql<number>`count(*) filter (where ${live})::int` }).from(entitlements).where(sql`${entitlements.productId} is not null and ${REAL_E}`).groupBy(entitlements.productId),
     ]);
     const price = new Map(prices.rows.map((p) => [p.product, Number(p.price)]));
     // MRR = active monthly + annual ÷ 12, with the latest USD price RevenueCat reported for each product (trials are not revenue yet)
-    const paying = plans.length ? await this.db.select({ product: entitlements.productId, n: sql<number>`count(*) filter (where ${live} and ${entitlements.periodType} <> 'trial')::int` }).from(entitlements).where(sql`${entitlements.productId} is not null`).groupBy(entitlements.productId) : [];
-    let mrr = 0;
-    for (const p of paying) mrr += p.n * ((price.get(p.product ?? '') ?? 0) / (/monthly/i.test(p.product ?? '') ? 1 : 12));
+    const stats = await payingStats(this.db);
     const t = trials.rows[0] ?? { started: 0, converted: 0 };
     return {
-      payingMembers: { total: counts.foundingPaying + counts.monthlyPaying + counts.annualPaying, founding: counts.foundingPaying, annual: counts.annualPaying, monthly: counts.monthlyPaying },
-      inTrial: counts.trial, mrrUsd: Math.round(mrr * 100) / 100,
+      payingMembers: { total: stats.paying, founding: counts.foundingPaying, annual: counts.annualPaying, monthly: counts.monthlyPaying },
+      inTrial: stats.trial, mrrUsd: stats.mrrUsd,
       trialToPaid: t.started ? t.converted / t.started : null, trialsStarted30d: t.started,
       cancelled: counts.cancelled, paymentProblems: counts.problems,
       founding: { taken: founding?.taken ?? 0, cap: founding?.cap ?? 0, left: Math.max(0, (founding?.cap ?? 0) - (founding?.taken ?? 0)), open: !!founding?.open && (founding.taken < founding.cap), closedAt: founding?.closedAt?.toISOString() ?? null, productId: founding?.productId ?? FOUNDING_PRODUCT },

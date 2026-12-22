@@ -3,7 +3,9 @@ import { Client } from 'pg';
 import { v7 as uuid } from 'uuid';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { RealtimeBus } from '../src/infra/realtime-bus';
+import { REDIS } from '../src/infra/redis';
 import { EntitlementService } from '../src/modules/entitlements/entitlement.service';
+import { RealtimeTicker } from '../src/realtime/ticker';
 import { RcProcessor } from '../src/modules/subscriptions/rc.processor';
 import { RevenueCatClient } from '../src/modules/subscriptions/revenuecat.client';
 import { WebsiteRenewal } from '../src/modules/subscriptions/website-renewal';
@@ -91,12 +93,12 @@ describe('P6 webhook', () => {
     const t = await newUser();
     await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [t]);
     await send(ev('INITIAL_PURCHASE', t, { expiration_at_ms: null }));
-    const e = await ent(t);
+    const e = (await ent(t))!;
     expect(e.active).toBe(true);
     expect(Math.round((e.expires_at.getTime() - Date.now()) / DAY)).toBe(7);
     const r = await newUser();
     await send(ev('NON_RENEWING_PURCHASE', r, { expiration_at_ms: null }));
-    expect((await ent(r)).expires_at).toBeNull(); // lifetime for a real member, as before
+    expect((await ent(r))!.expires_at).toBeNull(); // lifetime for a real member, as before
   });
 
   it('a renewing subscription stays active while a late RENEWAL webhook is on its way; EXPIRATION ends it at once', async () => {
@@ -243,6 +245,24 @@ describe('P6 admin APIs', () => {
     expect(s.founding).toMatchObject({ cap: expect.any(Number), left: expect.any(Number) });
     expect(s.plans.find((p: { productId: string }) => p.productId === 'wehum_monthly')).toMatchObject({ priceUsd: 9.99, trialDays: 7 });
     expect((await http(app).get('/v1/admin/subscriptions/summary', { token: mod })).status).toBe(403);
+  });
+
+  it('"paying" means a real person with a store subscription: not a test or demo account, not a gift, a website member or a trial', async () => {
+    const base = (await http(app).get('/v1/admin/subscriptions/summary', { token: editor })).body.data.payingMembers.total as number;
+    const real = await newUser();
+    const tester = await newUser(); await q(`UPDATE users SET is_test_account = true WHERE id = $1`, [tester]);
+    const demo = await newUser(); await q(`UPDATE users SET email = 'x@demo.wehum' WHERE id = $1`, [demo]);
+    const gift = await newUser();
+    await send(ev('INITIAL_PURCHASE', real, { product_id: 'wehum_annual', price: 79 }));
+    for (const u of [tester, demo]) await send(ev('INITIAL_PURCHASE', u, { product_id: 'wehum_annual', price: 79 }));
+    await send(ev('INITIAL_PURCHASE', gift, { product_id: 'wehum_annual', store: 'PROMOTIONAL', period_type: 'PROMOTIONAL', price: 0 }));
+    const s = (await http(app).get('/v1/admin/subscriptions/summary', { token: editor })).body.data;
+    expect(s.payingMembers.total).toBe(base + 1); // only the real store purchase
+    expect(s.payingMembers.total).toBe(s.payingMembers.founding + s.payingMembers.annual + s.payingMembers.monthly);
+    await app.get<{ del(k: string): Promise<number> }>(REDIS).del('dash:subs');
+    const live = await app.get(RealtimeTicker).kpis();
+    expect(live.payingMembers).toBe(s.payingMembers.total); // the Dashboard's live number and the Subscriptions screen agree
+    expect(live.mrrUsd).toBe(s.mrrUsd);
   });
 
   it('members: tabs and cursor pages; events feed newest first', async () => {

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type Redis from 'ioredis';
 import { env } from '../config/env';
 import { NEEDS_REVIEW } from '../modules/community/community.service';
-import { dedications, entitlements, offers } from '../db/schema';
+import { dedications, offers } from '../db/schema';
 import { DRIZZLE, type DB } from '../infra/core.module';
 import { RealtimeBus } from '../infra/realtime-bus';
 import { K, REDIS } from '../infra/redis';
@@ -18,9 +18,11 @@ import { OnlineService, PUBLIC_CITY_MIN } from './online.service';
 import { PresenceService } from './presence.service';
 import { metrics } from '../infra/metrics';
 import { vibration } from './vibration';
+import { byRealUser } from '../modules/analytics/real-users';
+import { payingStats } from '../modules/subscriptions/paying';
 
 /** Monthly value per product, used only for the dashboard's MRR estimate (RevenueCat stays the source of truth for money). */
-export const MONTHLY_USD: Record<string, number> = { wehum_annual_founding: 59 / 12, wehum_annual: 79 / 12, wehum_monthly: 9.99 };
+export { MONTHLY_USD } from '../modules/subscriptions/paying';
 
 const hash = (v: unknown) => createHash('sha1').update(JSON.stringify(v)).digest('base64url');
 const utcDay = (now: number, plus = 0) => addDaysIso(new Date(now).toISOString().slice(0, 10), plus);
@@ -153,24 +155,17 @@ export class RealtimeTicker implements OnModuleInit, OnApplicationShutdown {
   private async sevenDayRuns() {
     const hit = await this.redis.get('dash:runs7');
     if (hit !== null) return Number(hit);
-    const r = await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM (SELECT user_id FROM user_daily_stats WHERE local_date >= (now() AT TIME ZONE 'UTC')::date - 6 AND meditations > 0 GROUP BY user_id HAVING count(*) = 7) x`);
+    const r = await this.db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM (SELECT user_id FROM user_daily_stats WHERE local_date >= (now() AT TIME ZONE 'UTC')::date - 6 AND meditations > 0 AND ${byRealUser('user_id')} GROUP BY user_id HAVING count(*) = 7) x`);
     const n = r.rows[0]?.n ?? 0;
     await this.redis.set('dash:runs7', String(n), 'EX', 300);
     return n;
   }
 
-  /** Active members by product (cached 30 s). Trials are not revenue yet. */
+  /** The same "paying" definition as the Subscriptions screen (cached 30 s): real store subscriptions only. */
   private async subscriptionCounts() {
     const cached = await this.redis.get('dash:subs');
     if (cached) return JSON.parse(cached) as { paying: number; trial: number; mrrUsd: number };
-    const rows = await this.db.select({ product: entitlements.productId, period: entitlements.periodType, n: sql<number>`count(*)::int` }).from(entitlements)
-      .where(sql`${entitlements.active} and (${entitlements.expiresAt} is null or ${entitlements.expiresAt} > now())`).groupBy(entitlements.productId, entitlements.periodType);
-    let paying = 0, trial = 0, mrr = 0;
-    for (const r of rows) {
-      if (r.period === 'trial') trial += r.n;
-      else { paying += r.n; mrr += r.n * (MONTHLY_USD[r.product ?? ''] ?? 0); }
-    }
-    const out = { paying, trial, mrrUsd: Math.round(mrr * 100) / 100 };
+    const out = await payingStats(this.db);
     await this.redis.set('dash:subs', JSON.stringify(out), 'EX', 30);
     return out;
   }

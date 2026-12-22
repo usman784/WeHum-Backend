@@ -13,7 +13,8 @@ const EventDto = z.object({
   props: z.record(z.union([z.string().max(200), z.number(), z.boolean(), z.null()])).refine((p) => JSON.stringify(p).length <= 2000, 'Too large').optional(),
 }).strict();
 const BatchDto = z.object({ events: z.array(EventDto).min(1).max(50) }).strict();
-const Period = z.object({ period: z.coerce.number().int().default(14), tz: z.enum(['UTC']).default('UTC') });
+const validTz = (tz: string) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
+const Period = z.object({ period: z.coerce.number().int().default(14), tz: z.string().max(64).refine(validTz, 'Unknown time zone').default('UTC') });
 
 @ApiTags('Analytics')
 @ApiBearerAuth()
@@ -39,7 +40,7 @@ export class AnalyticsAdminController {
   get(@Req() req: AuthedRequest) { return this.dashboard.get(req.admin!.role); }
 
   @AdminRoles(...CONTENT_ROLES) @Get('analytics')
-  trends(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.trends(q.period); }
+  trends(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.trends(q.period, q.tz); }
 
   @AdminRoles(...CONTENT_ROLES) @Get('analytics/funnel')
   funnel(@Query(new Zod(Period)) q: z.infer<typeof Period>) { this.analytics.assertPeriod(q.period); return this.analytics.funnel(q.period); }
@@ -50,7 +51,7 @@ export class AnalyticsAdminController {
   @AdminRoles(...CONTENT_ROLES) @Get('analytics/export')
   async export(@Query(new Zod(Period)) q: z.infer<typeof Period>, @Res() res: FastifyReply) {
     this.analytics.assertPeriod(q.period);
-    const csv = await this.analytics.exportCsv(q.period);
+    const csv = await this.analytics.exportCsv(q.period, q.tz);
     void res.header('content-type', 'text/csv; charset=utf-8').header('content-disposition', `attachment; filename="wehum-analytics-${q.period}d.csv"`).send(csv);
   }
 }
